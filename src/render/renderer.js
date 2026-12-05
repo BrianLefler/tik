@@ -12,7 +12,7 @@ import { dirAt, wrap, angDiff } from '../sim/sim.js';
 import { createClouds } from './clouds.js';
 import { StormRings } from './rings.js';
 import { FX } from './fx.js';
-import { buildShark, buildBlowfish, ACCENT, haloTexture } from './models.js';
+import { buildShark, buildBlowfish, ACCENT } from './models.js';
 
 const TAU = Math.PI * 2;
 const tmpC = new THREE.Color();
@@ -97,7 +97,7 @@ export class Renderer {
     this.rings = new Map();       // storm id -> StormRings
     this.models = new Map();      // creature id -> {model, ...}
     this.player = buildShark(ACCENT.player, { hull: 0x6a7480, size: 1.4 });
-    this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.45);
+    this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.16);
     this.scene.add(this.player.root);
 
     this.buildBeatIndicator();
@@ -180,7 +180,7 @@ export class Renderer {
           this.fx.burst(e.x, e.y, new THREE.Color(3.0, 0.6, 0.2), 160, 6, 0.9, 1.3);
           this.fx.burst(e.x, e.y, new THREE.Color(2.4, 1.6, 0.6), 60, 3, 1.4, 0.7);
           this.fx.burst(e.x, e.y, new THREE.Color(0.5, 0.45, 0.42), 50, 1.5, 1.8, 2.2);
-          this.fx.wave(e.x, e.y, new THREE.Color(2.5, 0.7, 0.3), 6, 0.9);
+          this.fx.wave(e.x, e.y, new THREE.Color(2.6, 0.55, 0.12), 6, 0.9);
           this.fx.shake(0.9);
           this.flash = Math.max(this.flash, 0.35);
           this.grade.uniforms.uFlashCol.value.setRGB(1, 0.35, 0.15);
@@ -469,9 +469,8 @@ export class Renderer {
     } else if (p.mode === 'jump' || (p.mode === 'glide' && sim.speedMul > 1)) {
       const tg = sim.jumpTarget();
       fx = p.x + tg.hx * 14; fy = p.y + tg.hy * 14;
-      dist = 64 / Math.min(1, aspect * 1.2);
-      up = Math.atan2(p.y - storm.cy, p.x - storm.cx);
-      if (fixed) { fx = storm.cx * 0.5 + p.x * 0.5; fy = storm.cy * 0.5 + p.y * 0.5; up = Math.PI / 2; }
+      dist = 80 / Math.min(1, aspect * 1.2);
+      up = fixed ? Math.PI / 2 : Math.atan2(p.y - storm.cy, p.x - storm.cx);
     } else {
       const R = storm.outerR + 1.4;
       const lead = fixed ? 0.2 : 0.38;

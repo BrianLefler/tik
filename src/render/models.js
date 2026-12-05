@@ -7,9 +7,9 @@ function cached(key, fn) { return geoCache[key] || (geoCache[key] = fn()); }
 
 export const ACCENT = {
   player: new THREE.Color(0.55, 1.6, 2.0),
-  food: new THREE.Color(0.35, 2.2, 0.75),
-  threat: new THREE.Color(2.6, 0.32, 0.18),
-  amber: new THREE.Color(2.4, 1.2, 0.2),
+  food: new THREE.Color(0.12, 1.7, 0.32),
+  threat: new THREE.Color(2.6, 0.14, 0.07),
+  amber: new THREE.Color(2.2, 0.95, 0.08),
 };
 
 function hullMaterial(tint = 0x3a3f46) {

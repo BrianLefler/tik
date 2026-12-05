@@ -107,3 +107,11 @@ html, body {
 #dead { background: radial-gradient(ellipse at center, rgba(60, 4, 0, 0.25) 0%, rgba(20, 0, 0, 0.6) 100%); pointer-events: none; }
 #dead-sub { color: var(--dim); letter-spacing: 0.1em; }
 #error { position: fixed; left: 10px; bottom: 10px; right: 10px; color: #ffb0a0; font: 12px monospace; white-space: pre-wrap; background: rgba(0,0,0,0.7); padding: 8px; }
+
+@media (max-width: 640px) {
+  #meter-wrap { top: calc(max(12px, env(safe-area-inset-top)) + 40px); width: 88vw; }
+  #meter-label { display: none; }
+  #stats-left, #stats-right { font-size: 19px; }
+  .controls { font-size: 13px; }
+  .pill { font-size: 10px; padding: 6px 10px; }
+}

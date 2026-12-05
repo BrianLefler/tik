@@ -50,7 +50,7 @@ export class FX {
     scene.add(this.points);
     this.shakeAmt = 0;
     this.waves = [];
-    this.waveGeo = new THREE.RingGeometry(0.85, 1, 64);
+    this.waveGeo = new THREE.RingGeometry(0.93, 1, 64);
     this.waveGeo.rotateX(-Math.PI / 2);
   }
 
