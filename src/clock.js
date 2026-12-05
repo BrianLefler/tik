@@ -16,6 +16,7 @@ export class BeatClock {
     this.onStep = null;       // (stepIndex, time, spb) => void
     this.virtualOffset = 0;
     this.pausedAt = null;
+    this.userOffset = 0;      // manual extra output latency (s), e.g. Bluetooth
   }
 
   useAudio(ctx) { this.ctx = ctx; }
@@ -36,7 +37,7 @@ export class BeatClock {
   /** clock time of the sound reaching the ears right now */
   heardTime() {
     if (!this.ctx) return this.now();
-    return this.ctx.currentTime - this.latency();
+    return this.ctx.currentTime - this.latency() - this.userOffset;
   }
 
   start(bpmFn, onStep) {

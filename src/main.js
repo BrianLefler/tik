@@ -67,6 +67,17 @@ function toggleMute() {
 muteBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); toggleMute(); });
 if (opt.mute) muteBtn.classList.add('hidden');
 
+// ---------------------------------------------------------------- audio latency offset
+let offsetMs = 0;
+try { offsetMs = parseInt(localStorage.getItem('skyshark.latency') || '0', 10) || 0; } catch { /* ignore */ }
+clock.userOffset = offsetMs / 1000;
+function nudgeLatency(deltaMs) {
+  offsetMs = Math.max(-200, Math.min(400, offsetMs + deltaMs));
+  clock.userOffset = offsetMs / 1000;
+  try { localStorage.setItem('skyshark.latency', String(offsetMs)); } catch { /* ignore */ }
+  hud.flash(`AUDIO OFFSET ${offsetMs > 0 ? '+' : ''}${offsetMs} ms`);
+}
+
 // ---------------------------------------------------------------- start
 function start() {
   if (playing) return;
@@ -116,6 +127,8 @@ window.addEventListener('keydown', (e) => {
   const k = e.key;
   if (k === 'c' || k === 'C') { toggleCam(); return; }
   if (k === 'm' || k === 'M') { toggleMute(); return; }
+  if (k === '[') { nudgeLatency(-10); return; }
+  if (k === ']') { nudgeLatency(10); return; }
   if (!playing) { start(); return; }
   if (sim.state === 'won' && (k === 'Enter' || k === ' ')) { newRun(); return; }
   if (['ArrowUp', 'ArrowRight', 'w', 'W', 'd', 'D'].includes(k)) { e.preventDefault(); move(1); }

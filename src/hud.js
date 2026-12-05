@@ -13,7 +13,20 @@ export class HUD {
     this.lastBpm = -1;
     this.lastCombo = -1;
     this.lastHunger = -1;
+    const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    this.up = touch ? '<b>tap top</b>' : '<b>↑</b>';
+    this.down = touch ? '<b>tap bottom</b>' : '<b>↓</b>';
     this.tut = { moved: false, ate: false, jumpHint: false, jumped: false, startBeat: null };
+  }
+
+  /** brief centred notice (settings changes etc.) */
+  flash(text) {
+    let el = document.getElementById('notice');
+    if (!el) { el = document.createElement('div'); el.id = 'notice'; document.body.appendChild(el); }
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(this._noticeT);
+    this._noticeT = setTimeout(() => el.classList.remove('show'), 1400);
   }
 
   showTitle(v) { this.el.title.classList.toggle('hidden', !v); this.el.hud.classList.toggle('hidden', v); }
@@ -99,14 +112,14 @@ export class HUD {
     const inFirst = sim.activeId === '0,0' && sim.visited.size === 1;
     if (sim.state === 'won' || p.mode === 'dead' || p.mode === 'flight') hint = '';
     else if (p.mode === 'jump') hint = sim.jumpTarget().direct
-      ? '<b>↑</b> on the beat to <b>LAUNCH</b> along the line · <b>↓</b> to go back'
-      : 'Wait for the line to point at a storm, then <b>↑</b> on the beat';
+      ? `${this.up} on the beat: <b>LAUNCH</b> · ${this.down}: back`
+      : 'Wait until the line points at a storm';
     else if (inFirst) {
       const n = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest').length;
-      if (!t.moved) hint = 'Press <b>↑</b> / <b>↓</b> (or tap top / bottom) exactly <b>ON THE BEAT</b> to switch streams';
-      else if (!t.ate) hint = 'Swim into the <span class="g">green</span> blowfish to eat. Avoid <span class="r">red</span>.';
-      else if (n > 0 && sim.beat - t.startBeat < 70) hint = 'Off-beat moves make you flounder and slow the storm. Waiting is always safe.';
-      else if (n === 0 || sim.beat - t.startBeat >= 70) hint = 'From the <b>outermost</b> stream, press <b>↑</b> on the beat to leap out of the storm';
+      if (!t.moved) hint = `${this.up} / ${this.down} <b>on the beat</b> to switch streams`;
+      else if (!t.ate) hint = 'Eat <span class="g">green</span>. Avoid <span class="r">red</span>.';
+      else if (n > 0 && sim.beat - t.startBeat < 70) hint = 'Off-beat = flounder &amp; slowdown. Waiting is safe.';
+      else hint = `From the <b>outer</b> stream, ${this.up} on the beat to leap`;
     }
     if (hint !== this.lastHint) {
       this.lastHint = hint;

@@ -24,6 +24,7 @@ and a change only works **on the beat**.
 | Swim inward one stream | ↓ / S / ← / A | tap the bottom half |
 | Toggle camera (orbit / fixed) | C | CAM button |
 | Mute | M | SOUND button |
+| Audio offset ±10 ms (if the beat feels late, e.g. Bluetooth) | [ / ] | — |
 
 - An **on-beat** move glides you to the next stream. An **off-beat** move makes you flounder: you
   thrash, end up back where you started, and the tempo (and with it the whole world) drops by about 25%.
@@ -83,4 +84,5 @@ src/sim/world.js           seeded, endless storm placement
 src/sim/sim.js             the simulation
 src/sim/bot.js             autoplay bot (lookahead search)
 test/                      node --test suites
+test-support/arena.js      hand-built storm fixture used by the tests
 ```

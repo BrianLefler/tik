@@ -473,7 +473,8 @@ export class Renderer {
       if (fixed) up = Math.PI / 2;
     } else if (p.mode === 'jump' || (p.mode === 'glide' && sim.speedMul > 1)) {
       const tg = sim.jumpTarget();
-      fx = p.x + tg.hx * 14; fy = p.y + tg.hy * 14;
+      const ahead = tg.direct ? Math.min(24, tg.dist * 0.5) : 14;
+      fx = p.x + tg.hx * ahead; fy = p.y + tg.hy * ahead;
       dist = 80 / Math.min(1, aspect * 1.2);
       up = fixed ? Math.PI / 2 : Math.atan2(p.y - storm.cy, p.x - storm.cx);
     } else {
