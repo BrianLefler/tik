@@ -245,6 +245,9 @@ export class Renderer {
     const p = sim.player;
     const storm = sim.activeStorm;
     const frac = beat - Math.floor(beat);
+    // creatures read a little larger in big storms (camera is further away)
+    const vs = 1 + 0.06 * Math.max(0, storm.n - 3);
+    this.visScale = this.visScale ? this.visScale + (vs - this.visScale) * Math.min(1, dt * 2) : vs;
     const pulse = Math.exp(-frac * 5);
 
     // storms near the camera focus
@@ -322,8 +325,7 @@ export class Renderer {
       if (c.kind === 'fish') model = buildBlowfish(ACCENT.food);
       else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, hull: c.role === 'juv' ? 0x4a5048 : 0x3a3030 });
       this.scene.add(model.root);
-      model.root.scale.multiplyScalar(1.25);
-      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10 };
+      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.root.scale.x * 1.25 };
       this.models.set(c.id, entry);
     }
     const m = entry.model;
@@ -338,6 +340,7 @@ export class Renderer {
     entry.yaw = entry.yaw === null ? yaw : entry.yaw + angDiff(entry.yaw, yaw) * Math.min(1, dt * 10);
     m.root.position.set(c.x, 0.35, -c.y);
     m.root.rotation.y = entry.yaw;
+    m.root.scale.setScalar(entry.base * this.visScale);
 
     if (c.kind === 'fish') {
       let wake = 0;
@@ -349,7 +352,7 @@ export class Renderer {
       const armed = c.state === 'armed';
       const throb = armed ? 0.75 + 0.35 * Math.pow(Math.max(0, Math.cos(Math.PI * beat)), 8) : 1;
       m.glow.color.copy(tmpC).multiplyScalar(throb);
-      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.42 : 0.28);
+      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.42 : 0.34);
       const breathe = 1 + 0.06 * Math.sin(beat * Math.PI + entry.seed);
       const inflate = armed ? 1.45 : 1 + wake * 0.3;
       m.body.scale.set(inflate * breathe, (armed ? 1.4 : 0.62 + wake * 0.5) * breathe, (armed ? 1.4 : 0.85 + wake * 0.35) * breathe);
@@ -390,6 +393,7 @@ export class Renderer {
     }
     const thrash = p.mode === 'flounder' ? Math.sin(this.time * 30) * 0.6 : 0;
     m.root.position.set(p.x, 0.45, -p.y);
+    m.root.scale.setScalar(1.65 * this.visScale);
     m.root.rotation.y = e.yaw + thrash;
     const lean = p.glide ? (p.glide.toR > p.glide.fromR ? -1 : 1) * Math.sin(Math.PI * p.glide.t) : 0;
     this.animateShark(m, beat, lean * 0.8, p.mode === 'flounder' ? 2.2 : 1);
@@ -421,7 +425,7 @@ export class Renderer {
     this.beatOuter.visible = this.beatTarget.visible = showBeat;
     if (showBeat) {
       const toBeat = 1 - frac;
-      const R0 = 1.45;
+      const R0 = 1.45 * this.visScale;
       const rr = R0 + toBeat * 1.5;
       this.beatOuter.position.set(p.x, 0.06, -p.y);
       this.beatOuter.scale.setScalar(rr);
@@ -473,13 +477,12 @@ export class Renderer {
       dist = 80 / Math.min(1, aspect * 1.2);
       up = fixed ? Math.PI / 2 : Math.atan2(p.y - storm.cy, p.x - storm.cx);
     } else {
-      const R = storm.outerR + 1.4;
-      const lead = fixed ? 0.2 : 0.38;
+      const lead = fixed ? 0.15 : Math.max(0.15, 0.38 - 0.03 * (storm.n - 3));
       fx = storm.cx + (p.x - storm.cx) * lead;
       fy = storm.cy + (p.y - storm.cy) * lead;
-      const fit = Math.max(6.2, R * 0.86) / tanH;
-      dist = fit / Math.min(1, aspect);
       up = fixed ? Math.PI / 2 : Math.atan2(p.y - storm.cy, p.x - storm.cx);
+      // frame the whole storm (outer stream + a margin for creatures)
+      dist = this.fitDist(storm.cx, storm.cy, Math.max(4.6, storm.outerR + 1.0), fx, fy, up, 0.58);
     }
     if (!c.init) { c.fx = fx; c.fy = fy; c.dist = dist; c.yaw = up; c.init = true; }
     const flight = p.mode === 'flight';
@@ -500,6 +503,34 @@ export class Renderer {
     this.camera.lookAt(tx, 0, -ty);
     this.camera.far = c.dist * 6 + 200;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** smallest camera distance that keeps a circle inside the safe screen area */
+  fitDist(cx, cy, R, fx, fy, yaw, tilt) {
+    const cam = this.fitCam || (this.fitCam = new THREE.PerspectiveCamera());
+    cam.fov = this.camera.fov; cam.aspect = this.camera.aspect; cam.near = 0.5; cam.far = 3000;
+    cam.updateProjectionMatrix();
+    const ux = Math.cos(yaw), uy = Math.sin(yaw);
+    const v = this._fitV || (this._fitV = new THREE.Vector3());
+    const N = 20;
+    let lo = 4, hi = 400;
+    for (let it = 0; it < 16; it++) {
+      const d = (lo + hi) / 2;
+      const back = d * Math.sin(tilt), hgt = d * Math.cos(tilt);
+      cam.position.set(fx - ux * back, hgt, -(fy - uy * back));
+      cam.up.set(0, 1, 0);
+      cam.lookAt(fx, 0, -fy);
+      cam.updateMatrixWorld();
+      let ok = true;
+      for (let i = 0; i < N && ok; i++) {
+        const a = (i / N) * Math.PI * 2;
+        v.set(cx + Math.cos(a) * R, 0.3, -(cy + Math.sin(a) * R)).project(cam);
+        // leave room for the HUD at the top and buttons at the bottom
+        if (Math.abs(v.x) > 0.94 || v.y > 0.78 || v.y < -0.9) ok = false;
+      }
+      if (ok) hi = d; else lo = d;
+    }
+    return hi;
   }
 
   /** screen position (px) of a sim point */
