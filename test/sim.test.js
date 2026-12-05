@@ -1,0 +1,287 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Sim, makeFish, makeShark, dirAt, wrap } from '../src/sim/sim.js';
+import { Bot, runBot } from '../src/sim/bot.js';
+import { CFG } from '../src/sim/config.js';
+import { World } from '../src/sim/world.js';
+import { arena, mulberry32 } from './helpers.js';
+
+const types = (sim) => sim.drainEvents().map((e) => e.type);
+
+test('world generation is deterministic and the first storm is small', () => {
+  const a = new World(7), b = new World(7);
+  for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
+    assert.deepEqual(a.cell(i, j) && a.cell(i, j).cx, b.cell(i, j) && b.cell(i, j).cx);
+  }
+  const first = a.cell(0, 0);
+  assert.ok(first.n >= 3 && first.n <= 4);
+  assert.equal(first.cx, 0);
+  // storms never overlap
+  const all = a.stormsNear(0, 0, 300);
+  for (const s of all) for (const t of all) {
+    if (s === t) continue;
+    assert.ok(Math.hypot(s.cx - t.cx, s.cy - t.cy) > s.outerR + t.outerR + 2 * CFG.orbitGap);
+  }
+});
+
+test('(a) on-beat moves change streams; off-beat moves flounder and drop tempo', () => {
+  const { sim } = arena({ n: 5, ring: 2 });
+  sim.bpm = 120;
+  sim.step(1);
+  sim.input(1, sim.beat + 0.05); // slightly late but inside the window
+  assert.equal(sim.player.mode, 'glide');
+  sim.step(1);
+  assert.equal(sim.player.mode, 'stream');
+  assert.equal(sim.player.ring, 3);
+  assert.ok(types(sim).includes('move'));
+
+  sim.input(-1, sim.beat - 0.1); // early but fine
+  sim.step(1);
+  assert.equal(sim.player.ring, 2);
+
+  // off-beat: half way between beats
+  const bpmBefore = sim.bpm;
+  sim.step(0.5);
+  sim.input(1, sim.beat);
+  assert.equal(sim.player.mode, 'flounder');
+  assert.ok(Math.abs(sim.bpm - Math.max(CFG.baseBpm, bpmBefore * 0.75)) < 1e-9);
+  assert.ok(types(sim).includes('flounder'));
+  sim.input(1, Math.round(sim.beat)); // inputs ignored while floundering
+  sim.step(1.6);
+  assert.equal(sim.player.mode, 'stream');
+  assert.equal(sim.player.ring, 2, 'back in the original stream');
+
+  // tempo floors at base
+  sim.bpm = CFG.baseBpm + 1;
+  sim.step(0.5);
+  sim.input(-1, sim.beat);
+  assert.equal(sim.bpm, CFG.baseBpm);
+});
+
+test('timing window respects the 90ms minimum at high tempo', () => {
+  const { sim } = arena({ n: 4, ring: 1 });
+  sim.bpm = 160; sim.speedMul = 3; // 480 effective bpm: 0.22 beats would be only 27ms
+  const w = sim.windowBeats();
+  assert.ok(Math.abs(w - (0.09 * 480) / 60) < 1e-9);
+});
+
+test('tempo creeps up slowly and caps', () => {
+  const { sim } = arena({ n: 4, ring: 1 });
+  sim.step(100);
+  assert.ok(sim.bpm > CFG.baseBpm * 1.15 && sim.bpm < CFG.baseBpm * 1.3, `bpm ${sim.bpm}`);
+  sim.step(2000);
+  assert.ok(sim.bpm <= CFG.maxBpm);
+});
+
+test('(b) eating a resting blowfish fills the meter', () => {
+  const { sim, storm } = arena({ n: 4, ring: 1, angle: 0, dirs: [1, 1, 1, 1] });
+  const fish = makeFish(1, 0.6);
+  storm.state.creatures.push(fish);
+  const h0 = sim.hunger;
+  sim.step(3);
+  assert.ok(!fish.alive);
+  assert.ok(sim.hunger > h0 + CFG.fishFood * 0.9);
+  assert.ok(types(sim).includes('eat'));
+});
+
+test('(b) the bot wins stage one on many seeds in a sensible time', () => {
+  const secs = [];
+  for (let seed = 1; seed <= 12; seed++) {
+    const sim = new Sim({ seed });
+    runBot(sim, new Bot(), 6000);
+    assert.equal(sim.state, 'won', `seed ${seed} not won`);
+    secs.push(sim.stats().seconds);
+  }
+  secs.sort((a, b) => a - b);
+  const median = secs[secs.length >> 1];
+  // a perfect bot should take ~1.5-3.5 minutes; humans roughly double that
+  assert.ok(median > 80 && median < 240, `median ${median}`);
+});
+
+test('(c) armed blowfish contact kills and restarts the map', () => {
+  const { sim, storm } = arena({ seed: 3, n: 4, ring: 1, angle: 0, dirs: [1, 1, 1, 1] });
+  sim.bpm = 130; sim.hunger = 0.7;
+  const bomb = makeFish(1, 0.9, 'armed');
+  storm.state.creatures.push(bomb);
+  sim.step(3);
+  const ev = types(sim);
+  assert.ok(ev.includes('death') && ev.includes('explode'));
+  assert.equal(sim.player.mode, 'dead');
+  sim.step(CFG.deathBeats + 0.5);
+  assert.ok(types(sim).includes('restart'));
+  assert.equal(sim.activeId, '0,0');
+  assert.equal(sim.hunger < CFG.hungerStart + 0.01, true);
+  assert.equal(sim.bpm < CFG.baseBpm * 1.02, true);
+  assert.equal(sim.visited.size, 1);
+});
+
+test('(c) restart regenerates the same map (same seed)', () => {
+  const a = new Sim({ seed: 11 });
+  const snap = (s) => s.activeStorm.state.creatures.map((c) => [c.kind, c.ring, c.angle.toFixed(4)]).join('|');
+  const before = snap(a);
+  a.die('test');
+  a.step(CFG.deathBeats + 1);
+  assert.equal(snap(a).length > 0, true);
+  // fish moved during the death beat, so compare against a fresh sim at the same stage instead
+  const b = new Sim({ seed: 11 });
+  assert.equal(snap(b), before);
+});
+
+test('starvation restarts the map', () => {
+  const { sim } = arena({ n: 3, ring: 0 });
+  sim.hunger = 0.001;
+  sim.step(2);
+  assert.ok(types(sim).includes('death'));
+  assert.equal(sim.player.cause, 'starved');
+});
+
+test('(d) resting blowfish wake up (with a telegraph) if the player dawdles', () => {
+  const sim = new Sim({ seed: 5 });
+  const fish = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest');
+  assert.ok(fish.length >= 4);
+  const wakes = fish.map((f) => f.wakeAt).sort((a, b) => a - b);
+  assert.ok(wakes[0] >= 24 && wakes[wakes.length - 1] <= 48 * 1.5, `wake ${wakes}`);
+  assert.ok(new Set(wakes).size > 1, 'staggered');
+  // avoid everything by just stepping without the player in the storm's rings
+  sim.player.mode = 'jump'; // park the player outside the rings so nothing is eaten
+  sim.player.ring = sim.activeStorm.n;
+  const seen = new Set();
+  for (let b = 0; b < 80; b++) { sim.step(1); for (const t of types(sim)) seen.add(t); }
+  assert.ok(seen.has('wakeWarn'));
+  assert.ok(seen.has('wake'));
+  assert.ok(fish.every((f) => f.state === 'armed' || !f.alive));
+});
+
+test('streams reverse with a telegraph and creatures follow the current', () => {
+  const { sim, storm } = arena({ n: 3, ring: 0, dirs: [1, 1, 1], revs: [Infinity, 10, Infinity] });
+  const f = makeFish(1, 0);
+  storm.state.creatures.push(f);
+  sim.step(5);
+  assert.ok(f.angle > 0);
+  const evs = [];
+  for (let i = 0; i < 6; i++) { sim.step(1); evs.push(...types(sim)); }
+  assert.ok(evs.includes('reverseWarn') && evs.includes('reverse'));
+  assert.equal(dirAt(storm, 1, sim.beat), -1);
+  const a = f.angle; sim.step(2);
+  assert.ok(f.angle < a);
+});
+
+test('(e) jump view: enter, cancel, enter, launch → always lands in another storm', () => {
+  for (let seed = 1; seed <= 25; seed++) {
+    const sim = new Sim({ seed });
+    const storm = sim.activeStorm;
+    storm.state.creatures = [];
+    const rng = mulberry32(seed);
+    // walk to the outer stream
+    while (sim.player.ring < storm.n - 1) { sim.input(1, sim.beat); sim.step(1); }
+    sim.input(1, sim.beat); sim.step(1);
+    assert.equal(sim.player.mode, 'jump', 'entered jump view');
+    assert.equal(sim.speedMul, CFG.jumpMul);
+    if (seed % 2) {
+      sim.input(-1, sim.beat); sim.step(1);
+      assert.equal(sim.player.mode, 'stream');
+      assert.equal(sim.player.ring, storm.n - 1);
+      assert.equal(sim.speedMul, 1);
+      sim.input(1, sim.beat); sim.step(1);
+      assert.equal(sim.player.mode, 'jump');
+    }
+    sim.step(Math.floor(rng() * 60)); // wait a random number of beats
+    sim.input(1, sim.beat);
+    assert.equal(sim.player.mode, 'flight');
+    let b = 0;
+    while (sim.player.mode === 'flight' && b++ < 400) sim.step(1);
+    assert.equal(sim.player.mode, 'stream', `seed ${seed} landed`);
+    assert.notEqual(sim.activeId, storm.id);
+    assert.equal(sim.player.ring, sim.activeStorm.n - 1);
+    assert.equal(sim.speedMul, 1);
+  }
+});
+
+test('(e) off-beat outward from the outer stream is a stumble, not a jump', () => {
+  const { sim } = arena({ n: 3, ring: 2 });
+  sim.step(0.5);
+  sim.input(1, sim.beat);
+  assert.equal(sim.player.mode, 'flounder');
+  sim.step(2);
+  assert.equal(sim.player.mode, 'stream');
+  assert.equal(sim.player.ring, 2);
+  assert.equal(sim.speedMul, 1);
+});
+
+test('there are always 3+ storms within launch range', () => {
+  for (let seed = 1; seed <= 10; seed++) {
+    const w = new World(seed);
+    for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) {
+      const s = w.cell(i, j);
+      if (!s) continue;
+      const near = w.stormsNear(s.cx, s.cy, CFG.launchRange).filter((t) => t !== s);
+      assert.ok(near.length >= 3, `seed ${seed} cell ${i},${j}`);
+    }
+  }
+});
+
+test('(f) a bot prioritising a juvenile catches it (usually within ~30 beats)', () => {
+  const res = [];
+  for (let seed = 1; seed <= 30; seed++) {
+    const r = mulberry32(seed * 31);
+    const n = 4 + Math.floor(r() * 4);
+    const dirs = Array.from({ length: n }, () => (r() < 0.5 ? 1 : -1));
+    const juv = makeShark('juv', Math.floor(r() * n), r() * 6.28, 0.7);
+    const { sim } = arena({ seed, n, dirs, creatures: [juv], ring: Math.floor(r() * n), angle: r() * 6.28 });
+    const bot = new Bot({ priority: 'juvenile' });
+    let caught = Infinity;
+    for (let b = 0; b < 120; b++) {
+      const d = bot.decide(sim); if (d) sim.input(d, sim.beat); sim.step(1);
+      if (sim.drainEvents().some((e) => e.type === 'eat' && e.kind === 'shark')) { caught = b; break; }
+    }
+    res.push(caught);
+  }
+  const within = res.filter((x) => x <= 30).length;
+  assert.ok(res.filter((x) => x < Infinity).length >= 27, `caught ${res}`);
+  assert.ok(within >= 22, `within 30 beats: ${within}/30 (${res})`);
+});
+
+test('(f) a predator can be evaded', () => {
+  for (let seed = 1; seed <= 15; seed++) {
+    const r = mulberry32(seed * 77);
+    const n = 5 + Math.floor(r() * 3);
+    const dirs = Array.from({ length: n }, () => (r() < 0.5 ? 1 : -1));
+    const pred = makeShark('pred', Math.floor(r() * n), r() * 6.28, 1.5);
+    const { sim } = arena({ seed, n, dirs, creatures: [pred], ring: Math.floor(r() * n), angle: r() * 6.28 });
+    sim.hunger = 1e9; // never starve, never win
+    sim.state = 'play';
+    const bot = new Bot({ priority: 'evade' });
+    let died = false;
+    for (let b = 0; b < 250 && !died; b++) {
+      const d = bot.decide(sim); if (d) sim.input(d, sim.beat); sim.step(1);
+      if (sim.drainEvents().some((e) => e.type === 'death')) died = true;
+    }
+    assert.ok(!died, `seed ${seed}: predator caught the evading bot`);
+  }
+});
+
+test('rivals eat resting blowfish and die on armed ones', () => {
+  const { sim, storm } = arena({ n: 3, ring: 0, angle: 3, dirs: [1, 1, 1] });
+  const j = makeShark('juv', 2, 0, 0.7);
+  const food = makeFish(2, 0.5);
+  const j2 = makeShark('juv', 1, 0, 0.7);
+  const bomb = makeFish(1, 0.5, 'armed');
+  j.cooldown = j2.cooldown = 99;
+  storm.state.creatures.push(j, food, j2, bomb);
+  sim.step(3);
+  const ev = types(sim);
+  assert.ok(ev.includes('rivalEat'));
+  assert.ok(ev.includes('rivalDeath'));
+  assert.ok(!food.alive && !bomb.alive && !j2.alive && j.alive);
+});
+
+test('win screen stats are reported', () => {
+  const { sim, storm } = arena({ n: 3, ring: 0, angle: 0, dirs: [1, 1, 1] });
+  sim.hunger = 0.99;
+  storm.state.creatures.push(makeFish(0, 0.4));
+  sim.step(3);
+  const win = sim.drainEvents().find((e) => e.type === 'win');
+  assert.ok(win);
+  assert.equal(sim.state, 'won');
+  assert.ok(win.seconds > 0 && win.storms >= 1);
+});

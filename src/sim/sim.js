@@ -1,0 +1,573 @@
+// Pure game simulation. No three.js, DOM or audio. Driven by step(dtBeats)
+// and input(dir, beatTime). Everything is simulated in beat-time.
+import { CFG } from './config.js';
+import { World, ringRadiusN } from './world.js';
+import { mulberry32, hash, range, irange } from './rng.js';
+
+export const TAU = Math.PI * 2;
+export const smooth = (t) => t * t * (3 - 2 * t);
+export function wrap(a) { a %= TAU; return a < 0 ? a + TAU : a; }
+/** signed shortest angle from a to b in (-PI, PI] */
+export function angDiff(a, b) { let d = wrap(b - a); if (d > Math.PI) d -= TAU; return d; }
+
+export function ringRadius(storm, ring) {
+  if (ring >= storm.n) return storm.outerR + CFG.orbitGap;
+  return ringRadiusN(ring);
+}
+
+/** Current direction (+1 CCW / -1 CW) of a stream at a given beat. */
+export function dirAt(storm, ring, beat) {
+  const st = storm.state.streams[Math.min(ring, storm.n - 1)];
+  return beat >= st.nextRev ? -st.dir : st.dir;
+}
+
+/** Advance a ring-bound mover (player or creature). Returns true when a glide finishes. */
+export function advanceMover(m, storm, speed, dt, beat) {
+  if (m.glide) {
+    const g = m.glide;
+    g.t = Math.min(1, g.t + dt / g.dur);
+    const s = smooth(g.t);
+    m.r = g.fromR + (g.toR - g.fromR) * s;
+    const d = dirAt(storm, g.fromRing, beat) * (1 - s) + dirAt(storm, g.toRing, beat) * s;
+    m.angle += (d * speed / m.r) * dt;
+    if (g.t >= 1) {
+      m.ring = g.toRing; m.r = g.toR; m.glide = null;
+      return true;
+    }
+    return false;
+  }
+  m.r = ringRadius(storm, m.ring);
+  m.angle += (dirAt(storm, m.ring, beat) * speed / m.r) * dt;
+  return false;
+}
+
+export function startGlide(m, storm, toRing, dur = CFG.glideBeats) {
+  m.glide = { fromRing: m.glide ? m.glide.toRing : m.ring, toRing, fromR: m.r, toR: ringRadius(storm, toRing), t: 0, dur };
+}
+
+export function moverXY(m, storm) {
+  return [storm.cx + m.r * Math.cos(m.angle), storm.cy + m.r * Math.sin(m.angle)];
+}
+
+export function speedOf(c) {
+  if (c.kind === 'fish') return c.state === 'armed' ? CFG.fishArmedSpeed : CFG.fishRestSpeed;
+  return c.speed;
+}
+export function radiusOf(c) {
+  if (c.kind === 'fish') return c.state === 'armed' ? CFG.fishArmedRadius : CFG.fishRestRadius;
+  return CFG.sharkRadius * c.size;
+}
+export const isThreat = (c) => (c.kind === 'fish' ? c.state === 'armed' : c.role === 'pred');
+export const isFood = (c) => (c.kind === 'fish' ? c.state === 'rest' : c.role === 'juv');
+
+let NEXT_ID = 1;
+export function makeFish(ring, angle, state = 'rest') {
+  return { id: NEXT_ID++, kind: 'fish', state, ring, r: ringRadiusN(ring), angle, glide: null, wakeAt: Infinity, alive: true, x: 0, y: 0 };
+}
+export function makeShark(role, ring, angle, size) {
+  return {
+    id: NEXT_ID++, kind: 'shark', role, size: size ?? (role === 'juv' ? 0.7 : 1.5),
+    speed: role === 'juv' ? CFG.juvSpeed : CFG.predSpeed,
+    ring, r: ringRadiusN(ring), angle, glide: null, cooldown: 1, intent: 0, alive: true, x: 0, y: 0,
+  };
+}
+
+export class Sim {
+  constructor({ seed = 1 } = {}) {
+    this.seed = seed >>> 0;
+    this.beat = 0;          // monotonic world beat clock (never reset)
+    this.events = [];
+    this.totalDeaths = 0;
+    this.resetRun();
+  }
+
+  get effBpm() { return this.bpm * this.speedMul; }
+  get activeStorm() { return this.world.byId(this.activeId); }
+
+  emit(type, data = {}) { this.events.push({ type, beat: this.beat, ...data }); }
+  drainEvents() { const e = this.events; this.events = []; return e; }
+
+  // ---------------------------------------------------------------- run setup
+  resetRun() {
+    this.world = new World(this.seed);
+    this.rng = mulberry32(hash(this.seed, 4242));
+    this.bpm = CFG.baseBpm;
+    this.speedMul = 1;
+    this.hunger = CFG.hungerStart;
+    this.combo = 0;
+    this.bestCombo = 0;
+    this.runBeats = 0;
+    this.runSecs = 0;
+    this.moves = 0;
+    this.misses = 0;
+    this.eaten = 0;
+    this.visited = new Set();
+    this.state = 'play'; // play | won
+    this.lastMoveBeat = -999;
+    this.player = {
+      mode: 'stream', ring: 1, r: ringRadiusN(1), angle: Math.PI / 2, glide: null,
+      flounder: null, deadT: 0, cause: null, x: 0, y: 0, hx: 1, hy: 0, flight: null,
+    };
+    const first = this.world.cell(0, 0);
+    this.activeId = first.id;
+    this.enterStorm(first, 1, Math.PI / 2, true);
+  }
+
+  materialize(storm) {
+    if (storm.state) return storm;
+    const rng = mulberry32(hash(this.seed, storm.i, storm.j, 99));
+    const n = storm.n;
+    const d = storm.first ? 0 : storm.dist; // difficulty 1..
+    const streams = [];
+    let dir = rng() < 0.5 ? 1 : -1;
+    for (let k = 0; k < n; k++) {
+      if (k > 0 && !storm.first && rng() < 0.55) dir = -dir;
+      streams.push({ dir, nextRev: Infinity });
+    }
+    const creatures = [];
+    const place = (ring, avoidAngle) => {
+      for (let tries = 0; tries < 30; tries++) {
+        const a = rng() * TAU;
+        const r = ringRadiusN(ring);
+        if (avoidAngle !== undefined && Math.abs(angDiff(a, avoidAngle)) * r < 4) continue;
+        if (creatures.some((c) => c.ring === ring && Math.abs(angDiff(c.angle, a)) * r < 2.2)) continue;
+        return a;
+      }
+      return rng() * TAU;
+    };
+    if (storm.first) {
+      // Gentle tutorial storm: resting fish, one armed fish far from the start.
+      const start = Math.PI / 2;
+      for (let k = 0; k < 6; k++) {
+        const ring = k % n;
+        creatures.push(makeFish(ring, place(ring, ring === 1 ? start : undefined)));
+      }
+      creatures.push(makeFish(n - 1, wrap(start + Math.PI), 'armed'));
+    } else {
+      const fishN = Math.round(n * 1.25 + 2 + rng() * 2);
+      const armedFrac = Math.min(0.45, 0.12 + 0.07 * d);
+      for (let k = 0; k < fishN; k++) {
+        const ring = irange(rng, 0, n - 1);
+        creatures.push(makeFish(ring, place(ring), rng() < armedFrac ? 'armed' : 'rest'));
+      }
+      if (n >= 3) {
+        const juvN = (rng() < 0.75 ? 1 : 0) + (d > 2.5 && rng() < 0.4 ? 1 : 0);
+        for (let k = 0; k < juvN; k++) {
+          const ring = irange(rng, 0, n - 1);
+          creatures.push(makeShark('juv', ring, place(ring), range(rng, 0.55, 0.8)));
+        }
+        const predN = d >= 1.9 && rng() < Math.min(0.8, 0.35 + 0.12 * d) ? (d > 3.5 && rng() < 0.3 ? 2 : 1) : 0;
+        for (let k = 0; k < predN; k++) {
+          const ring = irange(rng, 0, n - 1);
+          creatures.push(makeShark('pred', ring, place(ring), range(rng, 1.3, 1.75)));
+        }
+      }
+    }
+    for (const c of creatures) [c.x, c.y] = moverXY(c, storm);
+    storm.state = { streams, creatures, entered: false, d, rngSeed: hash(this.seed, storm.i, storm.j, 7) };
+    return storm;
+  }
+
+  enterStorm(storm, ring, angle, initial = false) {
+    this.materialize(storm);
+    const p = this.player;
+    this.activeId = storm.id;
+    p.ring = ring; p.r = ringRadius(storm, ring); p.angle = angle; p.glide = null;
+    p.mode = 'stream';
+    [p.x, p.y] = moverXY(p, storm);
+    const st = storm.state;
+    this.visited.add(storm.id);
+    if (!st.entered) {
+      st.entered = true;
+      const rng = mulberry32(st.rngSeed);
+      // wake timers: staggered, faster deeper into the world and the more storms visited
+      const scale = storm.first ? 1.4 : Math.max(0.6, 1 - 0.05 * st.d - 0.02 * this.visited.size);
+      const resting = st.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest');
+      resting.forEach((c, idx) => {
+        const lo = 24 * scale, hi = 48 * scale;
+        const t = lo + (hi - lo) * ((idx + rng()) / Math.max(1, resting.length));
+        c.wakeAt = Math.round(this.beat + t);
+      });
+      st.streams.forEach((s) => {
+        s.nextRev = Math.round(this.beat + (storm.first ? range(rng, 48, 80) : range(rng, 18, 44)));
+      });
+    }
+    // Arrival grace: shove threats away from the entry point.
+    for (const c of st.creatures) {
+      if (!isThreat(c) || !c.alive) continue;
+      if (Math.abs(c.ring - ring) <= 1 && Math.abs(angDiff(c.angle, angle)) * p.r < 5) {
+        c.angle = wrap(c.angle + Math.PI); [c.x, c.y] = moverXY(c, storm);
+      }
+    }
+    if (!initial) this.emit('arrive', { storm: storm.id });
+  }
+
+  // ---------------------------------------------------------------- rhythm
+  windowBeats() {
+    return Math.max(CFG.windowBeats, (CFG.windowMinSec * this.effBpm) / 60);
+  }
+  judge(beatTime) {
+    const nearest = Math.round(beatTime);
+    const off = beatTime - nearest;
+    const w = this.windowBeats();
+    const ok = Math.abs(off) <= w;
+    return { ok, off, nearest, grade: !ok ? 'miss' : Math.abs(off) <= w * CFG.perfectFrac ? 'perfect' : 'good' };
+  }
+
+  /** dir: +1 outward, -1 inward. beatTime: beat position at which the input was made. */
+  input(dir, beatTime = this.beat) {
+    const p = this.player;
+    if (this.state !== 'play') return null;
+    if (p.mode === 'flounder' || p.mode === 'flight' || p.mode === 'dead') return null;
+    const j = this.judge(beatTime);
+    if (j.ok && j.nearest === this.lastMoveBeat) return null; // one move per beat
+    const storm = this.activeStorm;
+    if (!j.ok) {
+      this.misses++;
+      this.startFlounder(dir);
+      this.emit('judge', { grade: 'miss', off: j.off, dir });
+      return j;
+    }
+    this.lastMoveBeat = j.nearest;
+    this.combo++; this.moves++;
+    this.bestCombo = Math.max(this.bestCombo, this.combo);
+    this.emit('judge', { grade: j.grade, off: j.off, dir, combo: this.combo });
+    if (p.mode === 'jump') {
+      if (dir > 0) this.launch(); else this.cancelJump();
+      return j;
+    }
+    const from = p.glide ? p.glide.toRing : p.ring;
+    const to = from + dir;
+    if (to < 0) { this.emit('bump', { dir }); return j; }
+    if (to >= storm.n) {
+      startGlide(p, storm, storm.n);
+      p.mode = 'glide';
+      this.speedMul = CFG.jumpMul;
+      this.emit('jumpEnter', { storm: storm.id });
+      return j;
+    }
+    startGlide(p, storm, to);
+    p.mode = 'glide';
+    this.emit('move', { dir, ring: to });
+    return j;
+  }
+
+  startFlounder(dir) {
+    const p = this.player;
+    const storm = this.activeStorm;
+    const back = p.glide ? p.glide.toRing : p.ring;
+    const returnMode = back >= storm.n ? 'jump' : 'stream';
+    p.flounder = { t: 0, dir, ring: back, fromR: p.r, returnMode };
+    p.glide = null;
+    p.mode = 'flounder';
+    this.combo = 0;
+    this.bpm = Math.max(CFG.baseBpm, this.bpm * (1 - CFG.flounderDrop));
+    this.emit('flounder', { dir });
+  }
+
+  cancelJump() {
+    const p = this.player;
+    const storm = this.activeStorm;
+    startGlide(p, storm, storm.n - 1);
+    p.mode = 'glide';
+    this.speedMul = 1;
+    this.emit('jumpCancel', {});
+  }
+
+  /** Where a launch right now would go: {storm, direct, dist, hx, hy} */
+  jumpTarget() {
+    const p = this.player;
+    const origin = this.activeStorm;
+    const d = dirAt(origin, origin.n - 1, this.beat);
+    // tangent in direction of travel
+    const hx = -Math.sin(p.angle) * d, hy = Math.cos(p.angle) * d;
+    let best = null;
+    for (const s of this.world.stormsNear(p.x, p.y, CFG.launchRange)) {
+      if (s.id === origin.id) continue;
+      const R = s.outerR + 0.3;
+      const ox = s.cx - p.x, oy = s.cy - p.y;
+      const t = ox * hx + oy * hy;
+      if (t <= 0) continue;
+      const d2 = ox * ox + oy * oy - t * t;
+      if (d2 > R * R) continue;
+      const th = t - Math.sqrt(R * R - d2);
+      if (th <= CFG.launchRange && (!best || th < best.dist)) best = { storm: s, direct: true, dist: th, hx, hy };
+    }
+    if (best) return best;
+    // No direct hit: the jet stream bends us into the nearest other storm.
+    let near = null, nd = Infinity;
+    for (const s of this.world.stormsNear(p.x, p.y, CFG.launchRange * 1.5)) {
+      if (s.id === origin.id) continue;
+      const dd = Math.hypot(s.cx - p.x, s.cy - p.y) - s.outerR;
+      if (dd < nd) { nd = dd; near = s; }
+    }
+    return { storm: near, direct: false, dist: nd, hx, hy };
+  }
+
+  launch() {
+    const p = this.player;
+    const tgt = this.jumpTarget();
+    p.mode = 'flight';
+    p.hx = tgt.hx; p.hy = tgt.hy;
+    p.flight = { originId: this.activeId, targetId: tgt.storm.id, direct: tgt.direct, t: 0 };
+    this.materialize(tgt.storm);
+    this.emit('launch', { target: tgt.storm.id, direct: tgt.direct });
+  }
+
+  // ---------------------------------------------------------------- stepping
+  step(dtBeats) {
+    if (!(dtBeats > 0)) return;
+    const end = this.beat + dtBeats;
+    let guard = 0;
+    while (this.beat < end - 1e-9 && guard++ < 100000) {
+      const nextInt = Math.floor(this.beat + 1e-9) + 1;
+      const next = Math.min(end, nextInt, this.beat + 0.05);
+      const dt = next - this.beat;
+      this._sub(dt);
+      this.beat = Math.abs(next - nextInt) < 1e-9 ? nextInt : next;
+      if (this.beat === nextInt) this._onBeat(nextInt);
+    }
+  }
+
+  _sub(dt) {
+    const p = this.player;
+    const storm = this.activeStorm;
+    const st = storm.state;
+    this.runSecs += (dt * 60) / this.effBpm;
+    this.runBeats += dt / this.speedMul;
+
+    // --- player movement
+    switch (p.mode) {
+      case 'stream':
+      case 'glide': {
+        const done = advanceMover(p, storm, CFG.playerSpeed, dt, this.beat);
+        if (done) p.mode = p.ring >= storm.n ? 'jump' : 'stream';
+        [p.x, p.y] = moverXY(p, storm);
+        break;
+      }
+      case 'jump':
+        advanceMover(p, storm, CFG.orbitSpeed, dt, this.beat);
+        [p.x, p.y] = moverXY(p, storm);
+        break;
+      case 'flounder': {
+        const f = p.flounder;
+        f.t += dt / CFG.flounderBeats;
+        const baseR = ringRadius(storm, f.ring);
+        const k = Math.min(1, f.t);
+        const lean = Math.sin(Math.PI * k) * 0.42 * f.dir;
+        const thrash = Math.sin(f.t * 40) * 0.12 * Math.sin(Math.PI * k);
+        p.r = f.fromR + (baseR - f.fromR) * smooth(Math.min(1, k * 3)) + lean + thrash;
+        p.angle += (dirAt(storm, f.ring, this.beat) * 0.35 * CFG.playerSpeed / p.r) * dt;
+        [p.x, p.y] = moverXY(p, storm);
+        if (f.t >= 1) {
+          p.ring = f.ring; p.r = baseR; p.flounder = null; p.mode = f.returnMode;
+        }
+        break;
+      }
+      case 'flight': {
+        const f = p.flight;
+        f.t += dt;
+        const tgt = this.world.byId(f.targetId);
+        if (!f.direct) {
+          const want = Math.atan2(tgt.cy - p.y, tgt.cx - p.x);
+          const cur = Math.atan2(p.hy, p.hx);
+          const turn = CFG.homingTurn * (1 + f.t * 0.15) * dt;
+          const dd = angDiff(cur, want);
+          const na = cur + Math.max(-turn, Math.min(turn, dd));
+          p.hx = Math.cos(na); p.hy = Math.sin(na);
+        }
+        p.x += p.hx * CFG.launchSpeed * dt;
+        p.y += p.hy * CFG.launchSpeed * dt;
+        // arrive at any storm other than the origin
+        for (const s of this.world.stormsNear(p.x, p.y, 2)) {
+          if (s.id === f.originId) continue;
+          if (Math.hypot(s.cx - p.x, s.cy - p.y) <= s.outerR + 0.3) {
+            this.speedMul = 1;
+            p.flight = null;
+            this.enterStorm(s, s.n - 1, Math.atan2(p.y - s.cy, p.x - s.cx));
+            return; // storm switched; next substep continues
+          }
+        }
+        break;
+      }
+      case 'dead':
+        p.deadT += dt;
+        break;
+    }
+
+    // --- creatures
+    for (const c of st.creatures) {
+      if (!c.alive) continue;
+      advanceMover(c, storm, speedOf(c), dt, this.beat);
+      [c.x, c.y] = moverXY(c, storm);
+    }
+
+    // --- collisions
+    this._collide(storm);
+
+    // --- hunger
+    if (this.state === 'play' && p.mode !== 'dead') {
+      this.hunger -= CFG.hungerDrainPerBeat * dt / this.speedMul;
+      if (this.hunger <= 0) { this.hunger = 0; this.die('starved'); }
+    }
+    if (p.mode === 'dead' && p.deadT >= CFG.deathBeats) {
+      this.resetRun();
+      this.emit('restart', {});
+    }
+    st.creatures = st.creatures.filter((c) => c.alive);
+  }
+
+  _collide(storm) {
+    const p = this.player;
+    const cs = storm.state.creatures;
+    const playerHittable = this.state === 'play' && (p.mode === 'stream' || p.mode === 'glide' || p.mode === 'flounder');
+    if (playerHittable) {
+      for (const c of cs) {
+        if (!c.alive) continue;
+        const rr = CFG.playerRadius + radiusOf(c);
+        const dx = c.x - p.x, dy = c.y - p.y;
+        if (dx * dx + dy * dy > rr * rr) continue;
+        if (isFood(c)) {
+          c.alive = false;
+          const food = c.kind === 'fish' ? CFG.fishFood : CFG.juvFood;
+          this.hunger = Math.min(1, this.hunger + food);
+          this.eaten++;
+          this.emit('eat', { x: c.x, y: c.y, kind: c.kind, id: c.id, food });
+          if (this.hunger >= 1) this.win();
+        } else {
+          c.alive = false;
+          if (c.kind === 'fish') this.emit('explode', { x: c.x, y: c.y, id: c.id });
+          this.die(c.kind === 'fish' ? 'blowfish' : 'predator', c);
+          return;
+        }
+      }
+    }
+    // rivals vs fish
+    for (const s of cs) {
+      if (!s.alive || s.kind !== 'shark') continue;
+      for (const f of cs) {
+        if (!f.alive || f.kind !== 'fish') continue;
+        const rr = radiusOf(s) + radiusOf(f);
+        const dx = f.x - s.x, dy = f.y - s.y;
+        if (dx * dx + dy * dy > rr * rr) continue;
+        f.alive = false;
+        if (f.state === 'rest') {
+          this.emit('rivalEat', { x: f.x, y: f.y, id: f.id, by: s.id });
+        } else {
+          s.alive = false;
+          this.emit('explode', { x: f.x, y: f.y, id: f.id });
+          this.emit('rivalDeath', { x: s.x, y: s.y, id: s.id });
+          break;
+        }
+      }
+    }
+  }
+
+  die(cause, by) {
+    const p = this.player;
+    if (p.mode === 'dead') return;
+    p.mode = 'dead'; p.deadT = 0; p.cause = cause; p.glide = null; p.flounder = null;
+    this.combo = 0;
+    this.totalDeaths++;
+    this.emit('death', { cause, x: p.x, y: p.y, by: by ? by.id : null });
+  }
+
+  win() {
+    this.state = 'won';
+    this.emit('win', this.stats());
+  }
+
+  stats() {
+    return {
+      seconds: this.runSecs, beats: Math.round(this.runBeats), bestCombo: this.bestCombo,
+      storms: this.visited.size, eaten: this.eaten, misses: this.misses, deaths: this.totalDeaths,
+    };
+  }
+
+  _onBeat(k) {
+    const p = this.player;
+    const storm = this.activeStorm;
+    const st = storm.state;
+    this.emit('beat', { n: k });
+    if (this.speedMul === 1 && this.state === 'play' && p.mode !== 'dead') {
+      this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
+    }
+    // stream reversals (telegraphed)
+    st.streams.forEach((s, i) => {
+      if (s.nextRev - k === CFG.reverseWarnBeats) this.emit('reverseWarn', { storm: storm.id, ring: i });
+      if (k >= s.nextRev) {
+        s.dir = -s.dir;
+        const rng = this.rng;
+        s.nextRev = k + Math.round(storm.first ? range(rng, 40, 72) : range(rng, Math.max(14, 30 - 3 * st.d), Math.max(30, 56 - 3 * st.d)));
+        this.emit('reverse', { storm: storm.id, ring: i, dir: s.dir });
+      }
+    });
+    // blowfish waking
+    for (const c of st.creatures) {
+      if (c.kind !== 'fish' || c.state !== 'rest' || !c.alive) continue;
+      if (c.wakeAt - k === CFG.wakeWarnBeats) this.emit('wakeWarn', { id: c.id });
+      if (k >= c.wakeAt) {
+        c.state = 'armed';
+        this.emit('wake', { id: c.id, x: c.x, y: c.y });
+      }
+    }
+    // rival shark AI: decide on a beat, act on the next (telegraphed intent)
+    for (const s of st.creatures) {
+      if (s.kind !== 'shark' || !s.alive) continue;
+      if (s.intent) {
+        const to = s.ring + s.intent;
+        if (!s.glide && to >= 0 && to < storm.n) startGlide(s, storm, to);
+        s.intent = 0;
+        s.cooldown = s.role === 'juv' ? (this.rng() < 0.5 ? 2 : 3) : 2;
+        continue;
+      }
+      if (s.cooldown > 0) { s.cooldown--; continue; }
+      if (s.glide) continue;
+      s.intent = this._sharkChoice(s, storm, k);
+      if (!s.intent) s.cooldown = 0;
+    }
+  }
+
+  /** Rival AI: pick -1/0/+1 ring change. */
+  _sharkChoice(s, storm, k) {
+    const p = this.player;
+    const cs = storm.state.creatures;
+    const rng = this.rng;
+    const playerHere = this.state === 'play' && (p.mode === 'stream' || p.mode === 'glide' || p.mode === 'flounder');
+    const pRing = p.glide ? p.glide.toRing : p.ring;
+    let best = 0, bestScore = -Infinity;
+    for (const o of [-1, 0, 1]) {
+      const t = s.ring + o;
+      if (t < 0 || t >= storm.n) continue;
+      const rT = ringRadiusN(t);
+      const dT = dirAt(storm, t, k);
+      let score = o === 0 ? 0.15 : 0;
+      // food: nearest resting fish in ring t, measured along the closing direction
+      let food = Infinity;
+      for (const f of cs) {
+        if (f.kind !== 'fish' || f.state !== 'rest' || !f.alive || f.ring !== t) continue;
+        const ahead = wrap((f.angle - s.angle) * dT) * rT; // arc ahead of us
+        food = Math.min(food, ahead);
+      }
+      if (food < Infinity) score += Math.max(0, 1 - food / 14) * 1.0;
+      if (playerHere) {
+        const sep = Math.abs(angDiff(s.angle, p.angle)) * Math.max(p.r, s.r);
+        if (s.role === 'pred') {
+          score += -Math.abs(t - pRing) * 0.9 + (sep < 10 ? 0.5 : 0) * (t === pRing ? 1 : 0);
+        } else if (sep < 7) {
+          score += Math.min(3, Math.abs(t - pRing)) * 0.8 * (1 - sep / 7) + 0.3 * (t === pRing ? -1 : 0);
+        }
+      }
+      // armed blowfish avoidance (imperfect)
+      for (const f of cs) {
+        if (f.kind !== 'fish' || f.state !== 'armed' || !f.alive || f.ring !== t) continue;
+        const rel = dT * (s.speed - CFG.fishArmedSpeed);
+        const ahead = wrap((f.angle - s.angle) * Math.sign(rel || 1)) * rT;
+        if (ahead < 3.5 && rng() < 0.75) score -= 3;
+      }
+      score += rng() * 0.3;
+      if (score > bestScore) { bestScore = score; best = o; }
+    }
+    return best;
+  }
+}

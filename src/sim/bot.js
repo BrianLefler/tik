@@ -1,0 +1,248 @@
+// A pure autopilot. Call decide(sim) exactly on each integer beat; it returns
+// -1 (inward), 0 (stay) or +1 (outward). Used by Node tests and ?autoplay=1.
+import { CFG } from './config.js';
+import {
+  advanceMover, startGlide, moverXY, speedOf, radiusOf, isThreat, isFood, dirAt, wrap, angDiff, ringRadius,
+} from './sim.js';
+
+const H = 5;        // lookahead horizon (beats)
+const DT = 0.1;     // prediction step
+const STEPS = Math.round(H / DT);
+
+function cloneMover(m) {
+  return { ring: m.ring, r: m.r, angle: m.angle, glide: m.glide ? { ...m.glide } : null };
+}
+
+export class Bot {
+  /**
+   * opts.priority: 'balanced' | 'juvenile' (chase juveniles above all) | 'evade' (ignore food)
+   */
+  constructor(opts = {}) {
+    this.priority = opts.priority || 'balanced';
+    this.jumpBeats = 0;
+    this.stormBeats = 0;
+    this.lastStorm = null;
+  }
+
+  foodValue(c) {
+    if (this.priority === 'evade') return 0;
+    if (c.kind === 'shark') return this.priority === 'juvenile' ? 10 : 3.2;
+    return this.priority === 'juvenile' ? 0.05 : 1;
+  }
+
+  decide(sim) {
+    if (sim.state !== 'play') return 0;
+    const p = sim.player;
+    const storm = sim.activeStorm;
+    if (storm.id !== this.lastStorm) { this.lastStorm = storm.id; this.stormBeats = 0; }
+    this.stormBeats++;
+    if (p.mode === 'jump') return this.decideJump(sim);
+    this.jumpBeats = 0;
+    if (p.mode !== 'stream' && p.mode !== 'glide') return 0;
+    const leaving = this.priority === 'balanced' && this.shouldLeave(sim, storm);
+    if (leaving && p.ring === storm.n - 1 && !p.glide) return 1;
+    return this.plan(sim, storm, leaving);
+  }
+
+  decideJump(sim) {
+    this.jumpBeats++;
+    const t = sim.jumpTarget();
+    if (!t.storm) return 0;
+    const fresh = !sim.visited.has(t.storm.id);
+    if (t.direct && fresh) return 1;
+    if (t.direct && this.jumpBeats > 40) return 1;
+    if (this.jumpBeats > 90) return 1;
+    return 0;
+  }
+
+  shouldLeave(sim, storm) {
+    const cs = storm.state.creatures;
+    let food = 0;
+    for (const c of cs) {
+      if (!c.alive) continue;
+      if (c.kind === 'fish' && c.state === 'rest' && c.wakeAt - sim.beat > 5) food++;
+      if (c.kind === 'shark' && c.role === 'juv' && this.stormBeats < 90) food++;
+    }
+    return food === 0;
+  }
+
+  predictCreatures(sim, storm) {
+    const out = [];
+    const beat0 = sim.beat;
+    for (const c of storm.state.creatures) {
+      if (!c.alive) continue;
+      const m = cloneMover(c);
+      const xs = new Float32Array(STEPS + 1), ys = new Float32Array(STEPS + 1), rs = new Float32Array(STEPS + 1);
+      const angs = new Float32Array(STEPS + 1);
+      xs[0] = c.x; ys[0] = c.y; rs[0] = c.r; angs[0] = c.angle;
+      const fake = { kind: c.kind, state: c.state, speed: c.speed };
+      let wakeStep = c.kind === 'fish' && c.state === 'armed' ? 0 : Infinity;
+      if (c.kind === 'fish' && c.state === 'rest') wakeStep = Math.max(0, Math.round((c.wakeAt - beat0) / DT));
+      for (let k = 1; k <= STEPS; k++) {
+        const b = beat0 + (k - 1) * DT;
+        if (c.kind === 'shark' && c.intent && Math.abs(b - (Math.floor(beat0) + 1)) < DT / 2) {
+          const to = m.ring + c.intent;
+          if (to >= 0 && to < storm.n && !m.glide) startGlide(m, storm, to);
+        }
+        if (k >= wakeStep) fake.state = 'armed';
+        advanceMover(m, storm, speedOf(fake), DT, b);
+        [xs[k], ys[k]] = moverXY(m, storm);
+        rs[k] = m.r; angs[k] = m.angle;
+      }
+      out.push({ c, xs, ys, rs, angs, wakeStep, rad: radiusOf(c), finalRing: m.glide ? m.glide.toRing : m.ring, finalAngle: m.angle });
+    }
+    return out;
+  }
+
+  plan(sim, storm, leaving) {
+    const p = sim.player;
+    const preds = this.predictCreatures(sim, storm);
+    const n = storm.n;
+    const base = p.glide ? p.glide.toRing : p.ring;
+    let best = null, bestScore = -Infinity;
+    const prev = this.prevPlan;
+    for (const m0 of [-1, 0, 1]) for (const m1 of [-1, 0, 1]) for (const m2 of [-1, 0, 1]) {
+      const seq = [m0, m1, m2];
+      let ring = base, ok = true;
+      for (const m of seq) { ring += m; if (ring < 0 || ring > n - 1) ok = false; }
+      if (!ok) continue;
+      let s = this.scoreSeq(sim, storm, preds, seq, leaving);
+      // commitment: prefer continuing the previous plan (avoids dithering)
+      if (prev && seq[0] === prev[1] && seq[1] === prev[2]) s += 0.4;
+      // back-and-forth hops are rarely worth it
+      if (m0 && m1 === -m0) s -= 0.15;
+      if (m1 && m2 === -m1) s -= 0.1;
+      if (s > bestScore) { bestScore = s; best = seq; }
+    }
+    this.prevPlan = best;
+    return best ? best[0] : 0;
+  }
+
+  scoreSeq(sim, storm, preds, seq, leaving) {
+    const p = sim.player;
+    const m = cloneMover(p);
+    const beat0 = sim.beat;
+    let score = 0;
+    const eaten = new Set();
+    for (let i = 0; i < seq.length; i++) if (seq[i] !== 0) score -= 0.02 * (i + 1);
+    for (let k = 1; k <= STEPS; k++) {
+      const tb = (k - 1) * DT;
+      const mi = Math.round(tb);
+      if (Math.abs(tb - mi) < DT / 2 && mi < seq.length && seq[mi] !== 0) {
+        const from = m.glide ? m.glide.toRing : m.ring;
+        startGlide(m, storm, from + seq[mi]);
+      }
+      advanceMover(m, storm, CFG.playerSpeed, DT, beat0 + tb);
+      const [x, y] = moverXY(m, storm);
+      for (const pr of preds) {
+        if (eaten.has(pr)) continue;
+        const dx = pr.xs[k] - x, dy = pr.ys[k] - y;
+        const d2 = dx * dx + dy * dy;
+        const threat = pr.c.kind === 'fish' ? k >= pr.wakeStep : pr.c.role === 'pred';
+        const rr = CFG.playerRadius + pr.rad + (threat ? 0.22 : -0.05);
+        if (d2 < rr * rr) {
+          if (threat) return -1000 + k;
+          eaten.add(pr);
+          score += this.foodValue(pr.c) * (1 - 0.01 * k) * 2;
+        } else if (threat && pr.c.kind === 'shark') {
+          // predators may hop into our stream: keep clear of the adjacent one
+          if (Math.abs(pr.rs[k] - m.r) < 1.3 && d2 < 2.2 * 2.2) score -= 30;
+        }
+      }
+    }
+    // ---- terminal heuristic
+    const ring = m.glide ? m.glide.toRing : m.ring;
+    const ang = m.angle;
+    const beatH = beat0 + H;
+    if (leaving) {
+      score -= (storm.n - 1 - ring) * 2;
+    } else {
+      let bestF = 0, sumF = 0;
+      for (const pr of preds) {
+        if (eaten.has(pr) || !isFood(pr.c)) continue;
+        const v = this.foodValue(pr.c);
+        if (v <= 0) continue;
+        const T = this.reachTime(storm, ring, ang, pr.finalRing, pr.finalAngle, speedOf(pr.c), beatH);
+        if (pr.c.kind === 'fish' && pr.c.wakeAt - beatH < T + 2) continue;
+        const f = v * Math.exp(-T / 10);
+        bestF = Math.max(bestF, f); sumF += f;
+      }
+      score += bestF + 0.25 * sumF;
+    }
+    // ---- terminal danger: threats bearing down in our final stream
+    const rr = ringRadius(storm, ring);
+    const dMe = dirAt(storm, ring, beatH);
+    for (const pr of preds) {
+      const c = pr.c;
+      const threat = c.kind === 'fish' ? STEPS >= pr.wakeStep : c.role === 'pred';
+      if (!threat) continue;
+      if (Math.abs(pr.rs[STEPS] - rr) > 0.6) continue;
+      const dC = dirAt(storm, pr.finalRing, beatH);
+      const wRel = (dMe * CFG.playerSpeed - dC * speedOf({ kind: c.kind, state: 'armed', speed: c.speed })) / rr; // our angular speed relative to it
+      if (Math.abs(wRel) < 1e-4) continue;
+      const gap = wrap((pr.angs[STEPS] - ang) * Math.sign(wRel));
+      const tc = gap / Math.abs(wRel);
+      if (tc < 4) score -= 60 / (1 + tc);
+    }
+    return score;
+  }
+
+  /**
+   * Beats to intercept a fast target on ring fr: try "hop to ring k, wait w
+   * beats, hop to fr" plans analytically and take the quickest meeting.
+   */
+  interceptTime(storm, pr, pa, fr, fa, fv, beat) {
+    const n = storm.n;
+    const om = [];
+    for (let q = 0; q < n; q++) om.push((dirAt(storm, q, beat) * CFG.playerSpeed) / ringRadius(storm, q));
+    const wf = (dirAt(storm, fr, beat) * fv) / ringRadius(storm, fr);
+    const rf = ringRadius(storm, fr);
+    const relF = om[fr] - wf;
+    let best = Infinity;
+    for (let k = 0; k < n; k++) {
+      let a = pa, t = 0;
+      for (let q = pr; q !== k; ) { q += Math.sign(k - q); a += om[q]; t += 1; }
+      for (let w = 0; w <= 32; w++) {
+        let a2 = a + om[k] * w, t2 = t + w;
+        for (let q = k; q !== fr; ) { q += Math.sign(fr - q); a2 += om[q]; t2 += 1; }
+        if (t2 >= best) break;
+        const d = angDiff(a2, fa + wf * t2);
+        let meet;
+        if (Math.abs(d) * rf < 0.6) meet = 0;
+        else if (Math.abs(relF) > 1e-4 && Math.sign(d) === Math.sign(relF)) meet = Math.abs(d) / Math.abs(relF);
+        else continue;
+        best = Math.min(best, t2 + meet);
+      }
+    }
+    return best;
+  }
+
+  /** Rough beats needed to intercept a target moving on ring fr at angle fa. */
+  reachTime(storm, pr, pa, fr, fa, fv, beat) {
+    if (fv > CFG.playerSpeed * 0.9) return this.interceptTime(storm, pr, pa, fr, fa, fv, beat);
+    let best = Infinity;
+    const wf = (dirAt(storm, fr, beat) * fv) / ringRadius(storm, fr);
+    for (let k = 0; k < storm.n; k++) {
+      const changes = Math.abs(pr - k) + Math.abs(k - fr);
+      const wp = (dirAt(storm, k, beat) * CFG.playerSpeed) / ringRadius(storm, k);
+      const rel = wp - wf;
+      if (Math.abs(rel) < 1e-3) { if (k === fr && Math.abs(angDiff(pa, fa)) < 0.1) best = Math.min(best, changes); continue; }
+      const gap = wrap((fa - pa) * Math.sign(rel));
+      const t = gap / Math.abs(rel);
+      best = Math.min(best, Math.max(t, changes) + 0.6 * changes);
+    }
+    return best;
+  }
+}
+
+/** Drive a sim with a bot for up to maxBeats, deciding exactly on the beat. */
+export function runBot(sim, bot, maxBeats, onBeat) {
+  for (let b = 0; b < maxBeats; b++) {
+    const dir = bot.decide(sim);
+    if (dir) sim.input(dir, sim.beat);
+    sim.step(1);
+    if (onBeat && onBeat(sim) === false) break;
+    if (sim.state === 'won') break;
+  }
+  return sim;
+}
