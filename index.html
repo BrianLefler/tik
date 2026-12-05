@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#120d0b" />
+<title>Skyshark</title>
+<link rel="stylesheet" href="./style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="hud" class="hidden">
+  <div id="meter-wrap">
+    <div id="meter-label">SATIETY</div>
+    <div id="meter"><div id="meter-fill"></div><div id="meter-ghost"></div></div>
+  </div>
+  <div id="stats-left"><span id="bpm">84</span><small> BPM</small></div>
+  <div id="stats-right"><span id="combo"></span></div>
+  <div id="hint"></div>
+  <div id="popups"></div>
+  <div id="hud-buttons">
+    <button id="btn-cam" class="pill" title="Camera mode (C)">CAM: ORBIT</button>
+    <button id="btn-mute" class="pill" title="Mute (M)">SOUND</button>
+  </div>
+</div>
+
+<div id="title" class="overlay">
+  <div class="panel">
+    <div class="eyebrow">a rhythm hunt in the storms of a gas giant</div>
+    <h1>SKYSHARK</h1>
+    <div class="controls">
+      <div><b>↑ W → D</b> / tap top half &nbsp;— swim <b>outward</b></div>
+      <div><b>↓ S ← A</b> / tap bottom half — swim <b>inward</b></div>
+      <div class="sub">Move only <b>on the beat</b>. Eat <span class="g">green</span>. Avoid <span class="r">red</span>.</div>
+      <div class="sub">From the outermost stream, move outward twice to leap to another storm.</div>
+    </div>
+    <div class="cta" id="cta">tap / press any key to dive</div>
+    <div class="title-buttons"><button id="btn-cam-title" class="pill">CAM: ORBIT</button></div>
+  </div>
+</div>
+
+<div id="dead" class="overlay hidden">
+  <div class="panel small">
+    <h2 id="dead-title">DEVOURED</h2>
+    <div id="dead-sub">The storm takes you back to where you began.</div>
+  </div>
+</div>
+
+<div id="win" class="overlay hidden">
+  <div class="panel">
+    <div class="eyebrow">stage one complete</div>
+    <h1>SATED</h1>
+    <div id="win-stats" class="stats"></div>
+    <div class="row">
+      <button id="btn-again" class="pill big">DIVE AGAIN (NEW STORMS)</button>
+    </div>
+  </div>
+</div>
+
+<div id="error" class="hidden"></div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

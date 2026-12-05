@@ -73,9 +73,9 @@ export function makeShark(role, ring, angle, size) {
 }
 
 export class Sim {
-  constructor({ seed = 1 } = {}) {
+  constructor({ seed = 1, beat = 0 } = {}) {
     this.seed = seed >>> 0;
-    this.beat = 0;          // monotonic world beat clock (never reset)
+    this.beat = beat;       // monotonic world beat clock (never reset)
     this.events = [];
     this.totalDeaths = 0;
     this.resetRun();
