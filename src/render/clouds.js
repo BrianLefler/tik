@@ -60,7 +60,7 @@ vec2 flow(vec2 p, float t) {
     float r = length(d);
     float R = s.z * 1.55 + 3.0;
     float inf = exp(-pow(r / R, 2.0) * 1.6);
-    float w = s.w * 0.36 * inf / (0.35 + r / R);
+    float w = s.w * 0.2 * inf / (0.35 + r / R);
     q = s.xy + rot(-w * t) * d;
   }
   q.x -= zonal(p.y) * t * 0.55;
@@ -109,7 +109,11 @@ void main() {
   float wa = 1.0 - abs(2.0 * ph1 - 1.0);
   vec3 col = mix(b, a, wa);
 
-  // storm vortices: spiral arms, eye, tint
+  // large-scale belt colour variety (blue-grey belts between the warm zones)
+  float belt = smoothstep(0.25, 0.85, 0.5 + 0.5 * sin(p.y * 0.012 + fbm4(p * 0.004) * 3.0));
+  col = mix(col, col * vec3(0.78, 0.92, 1.08) + vec3(0.0, 0.015, 0.04), belt * 0.4);
+
+  // storm vortices: crisp rigid-rotating spiral detail, eye, per-storm palette
   for (int i = 0; i < ${MAX_STORMS}; i++) {
     if (i >= uCount) break;
     vec4 s = uStormA[i];
@@ -118,24 +122,37 @@ void main() {
     float r = length(d);
     float R = s.z + 1.5;
     float k = r / R;
+    float body = smoothstep(1.3, 0.15, k);
+    if (body < 0.002) continue;
     float ang = atan(d.y, d.x);
-    float arms = sin(2.0 * ang + s.w * (log(r + 0.6) * 4.2) - s.w * T * 0.9 + sb.x * 6.0);
-    float n = fbm4(d * 0.35 + vec2(sb.x * 10.0, T * 0.03));
-    float armMask = smoothstep(1.35, 0.25, k) * smoothstep(0.05, 0.35, k);
-    vec3 tintA = mix(vec3(0.78, 0.36, 0.22), vec3(0.95, 0.80, 0.62), sb.x);   // brick red .. pale oval
-    vec3 tintB = mix(vec3(0.35, 0.55, 0.62), vec3(0.86, 0.55, 0.30), fract(sb.x * 3.7));
-    vec3 tint = mix(tintA, tintB, step(0.62, sb.x));
-    float body = smoothstep(1.25, 0.2, k);
-    col = mix(col, col * 0.55 + tint * 0.55, body * 0.55);
-    col *= 1.0 + armMask * (0.22 * arms + 0.18 * n);
+    vec3 tint;
+    if (sb.x < 0.3) tint = vec3(0.66, 0.2, 0.12);          // deep red oval
+    else if (sb.x < 0.55) tint = vec3(0.97, 0.93, 0.85);   // white oval
+    else if (sb.x < 0.8) tint = vec3(0.5, 0.74, 0.88);     // teal / blue-white
+    else tint = vec3(0.88, 0.55, 0.28);                    // orange
+    col = mix(col, col * 0.35 + tint * 0.75, body * 0.66);
+    // two rigidly rotating layers (fast core, slower skirt) with a static
+    // log-spiral twist: detail stays sharp instead of winding into smears
+    float twist = s.w * 2.4 * log(r + 0.5);
+    vec2 qi = rot(twist + s.w * T * 1.1) * d;
+    vec2 qo = rot(twist + s.w * T * 0.45) * d;
+    float wi = smoothstep(0.75, 0.25, k);
+    float fi = fbm4(qi * 1.7 + sb.x * 31.0);
+    float fo = fbm4(qo * 1.25 + sb.x * 17.0 + 5.0);
+    float fine = mix(fo, fi, wi);
+    float ridge = pow(1.0 - abs(fine * 2.2), 6.0);
+    float arms = sin(2.0 * ang + s.w * log(r + 0.6) * 4.2 - s.w * T * 0.9 + sb.x * 6.0 + fine * 2.5);
+    float armMask = smoothstep(1.35, 0.3, k) * smoothstep(0.08, 0.3, k);
+    col *= 1.0 + body * (0.8 * fine) + armMask * 0.16 * arms;
+    col += mix(tint, vec3(1.0, 0.95, 0.88), 0.5) * ridge * 0.26 * armMask;
     // eye: dark core with bright rim
     float eye = smoothstep(0.17, 0.0, k);
-    float rim = exp(-pow((k - 0.2) / 0.06, 2.0));
-    col = mix(col, vec3(0.12, 0.07, 0.06), eye * 0.75);
-    col += tint * rim * 0.18;
+    float rim = exp(-pow((k - 0.2) / 0.05, 2.0));
+    col = mix(col, vec3(0.1, 0.06, 0.05), eye * 0.75);
+    col += tint * rim * 0.2;
     // outer collar
-    col *= 1.0 - 0.18 * exp(-pow((k - 1.12) / 0.12, 2.0));
-    col *= 1.0 + sb.y * 0.10 * body;
+    col *= 1.0 - 0.2 * exp(-pow((k - 1.12) / 0.1, 2.0));
+    col *= 1.0 + sb.y * 0.06 * body;
   }
 
   // haze toward the horizon

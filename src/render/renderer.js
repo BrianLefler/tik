@@ -81,7 +81,7 @@ export class Renderer {
     // clouds rendered into a reduced-resolution target used as the background
     this.clouds = createClouds();
     this.cloudRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
-    this.cloudScale = 0.5;
+    this.cloudScale = 0.7;
     this.scene.background = this.cloudRT.texture;
 
     // post
@@ -96,8 +96,8 @@ export class Renderer {
     this.fx = new FX(this.scene);
     this.rings = new Map();       // storm id -> StormRings
     this.models = new Map();      // creature id -> {model, ...}
-    this.player = buildShark(ACCENT.player, { hull: 0x6a7480, size: 1.4 });
-    this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.16);
+    this.player = buildShark(ACCENT.player, { hull: 0x232b35, size: 1.65, metal: 0.55, shadow: 0.55 });
+    this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.1);
     this.scene.add(this.player.root);
 
     this.buildBeatIndicator();
@@ -124,7 +124,7 @@ export class Renderer {
     this.composer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    const cw = Math.min(1400, Math.round(w * pr * this.cloudScale));
+    const cw = Math.min(1900, Math.round(w * pr * this.cloudScale));
     const ch = Math.round(cw * h / w);
     this.cloudRT.setSize(cw, ch);
     this.grade.uniforms.uAspect.value = w / h;
@@ -140,8 +140,8 @@ export class Renderer {
       this.scene.add(m);
       return m;
     };
-    this.beatOuter = mk(0.95, 1.0, new THREE.Color(0.6, 1.4, 1.6));
-    this.beatTarget = mk(0.93, 1.0, new THREE.Color(0.5, 1.2, 1.4));
+    this.beatOuter = mk(0.965, 1.0, new THREE.Color(0.6, 1.4, 1.6));
+    this.beatTarget = mk(0.955, 1.0, new THREE.Color(0.5, 1.2, 1.4));
   }
 
   buildTrajectory() {
@@ -349,7 +349,7 @@ export class Renderer {
       const armed = c.state === 'armed';
       const throb = armed ? 0.75 + 0.35 * Math.pow(Math.max(0, Math.cos(Math.PI * beat)), 8) : 1;
       m.glow.color.copy(tmpC).multiplyScalar(throb);
-      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.5 : 0.35);
+      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.42 : 0.28);
       const breathe = 1 + 0.06 * Math.sin(beat * Math.PI + entry.seed);
       const inflate = armed ? 1.45 : 1 + wake * 0.3;
       m.body.scale.set(inflate * breathe, (armed ? 1.4 : 0.62 + wake * 0.5) * breathe, (armed ? 1.4 : 0.85 + wake * 0.35) * breathe);
@@ -393,8 +393,8 @@ export class Renderer {
     m.root.rotation.y = e.yaw + thrash;
     const lean = p.glide ? (p.glide.toR > p.glide.fromR ? -1 : 1) * Math.sin(Math.PI * p.glide.t) : 0;
     this.animateShark(m, beat, lean * 0.8, p.mode === 'flounder' ? 2.2 : 1);
-    const jumpGlow = p.mode === 'jump' || p.mode === 'flight' ? 1.5 : 1;
-    m.glow.color.copy(ACCENT.player).multiplyScalar(jumpGlow * (1 + 0.4 * Math.exp(-frac * 6)));
+    const jumpGlow = p.mode === 'jump' || p.mode === 'flight' ? 1.3 : 1;
+    m.glow.color.copy(ACCENT.player).multiplyScalar(jumpGlow * (1 + 0.35 * Math.exp(-frac * 6)));
 
     // trail particles from the tail
     if (!dead && sim.player.mode !== 'dead') {
@@ -403,7 +403,7 @@ export class Renderer {
         const back = 0.6;
         const tx = p.x - Math.cos(e.yaw) * back + (Math.random() - 0.5) * 0.1;
         const ty = p.y - Math.sin(e.yaw) * back + (Math.random() - 0.5) * 0.1;
-        this.fx.emit(tx, ty, 0.42, 0, 0, 0.05, tmpC.setRGB(0.35, 0.9, 1.1), 0.28, p.mode === 'flight' ? 1.0 : 0.7, 0.5);
+        this.fx.emit(tx, ty, 0.42, 0, 0, 0.05, tmpC.setRGB(0.08, 0.4, 0.55), 0.22, p.mode === 'flight' ? 1.0 : 0.7, 0.5);
       }
     }
     // rival wakes
@@ -421,15 +421,16 @@ export class Renderer {
     this.beatOuter.visible = this.beatTarget.visible = showBeat;
     if (showBeat) {
       const toBeat = 1 - frac;
-      const rr = 0.75 + toBeat * 1.6;
+      const R0 = 1.45;
+      const rr = R0 + toBeat * 1.5;
       this.beatOuter.position.set(p.x, 0.06, -p.y);
       this.beatOuter.scale.setScalar(rr);
-      const k = Math.pow(1 - toBeat, 2) * 0.6;
-      this.beatOuter.material.color.setRGB(0.6 * k, 1.4 * k, 1.6 * k);
+      const k = Math.pow(1 - toBeat, 2) * 0.45;
+      this.beatOuter.material.color.setRGB(0.25 * k, 1.0 * k, 1.3 * k);
       const hit = Math.exp(-frac * 7);
       this.beatTarget.position.set(p.x, 0.05, -p.y);
-      this.beatTarget.scale.setScalar(0.75 + hit * 0.25);
-      this.beatTarget.material.color.setRGB(0.12 + hit * 0.5, 0.3 + hit * 0.9, 0.35 + hit * 1.0);
+      this.beatTarget.scale.setScalar(R0 + hit * 0.12);
+      this.beatTarget.material.color.setRGB(0.04 + hit * 0.2, 0.16 + hit * 0.6, 0.22 + hit * 0.75);
     }
   }
 

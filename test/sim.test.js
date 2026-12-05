@@ -4,7 +4,7 @@ import { Sim, makeFish, makeShark, dirAt, wrap } from '../src/sim/sim.js';
 import { Bot, runBot } from '../src/sim/bot.js';
 import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
-import { arena, mulberry32 } from './helpers.js';
+import { arena, mulberry32 } from '../test-support/arena.js';
 
 const types = (sim) => sim.drainEvents().map((e) => e.type);
 

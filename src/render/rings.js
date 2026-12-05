@@ -29,17 +29,18 @@ uniform float uOrbitR;
 uniform float uTarget;      // 0..1 this storm is the jump target
 uniform float uTime;
 
-float chevron(float arc, float dr, float dir, float period) {
-  float v = (arc - dir * abs(dr) * 1.4) / period;
-  float f = fract(v);
-  return smoothstep(0.0, 0.06, f) * smoothstep(0.32, 0.12, f);
+float chevron(float arc, float dr, float dir, float period, float aa) {
+  float v = (arc - dir * abs(dr) * 1.6) / period;
+  float f = fract(v) * period;           // distance along the arc inside one period
+  float e = aa * 1.2 + 0.01;
+  return smoothstep(0.0, e, f) * (1.0 - smoothstep(0.16, 0.16 + e, f));
 }
 
 void main() {
   float r = length(vL);
   float a = atan(vL.y, vL.x);
-  vec3 col = vec3(0.0);
-  float alpha = 0.0;
+  float aa = fwidth(r);
+  vec4 acc = vec4(0.0);                  // premultiplied colour
   float fi = floor((r - uR0) / uSp + 0.5);
   if (fi >= 0.0 && fi < float(uN)) {
     int i = int(fi);
@@ -48,27 +49,31 @@ void main() {
     float dir = 0.0, ph = 0.0, warn = 0.0;
     for (int k = 0; k < ${MAXR}; k++) { if (k == i) { dir = uDir[k]; ph = uPhase[k]; warn = uWarn[k]; } }
     float hi = 1.0 - step(0.5, abs(fi - uHi));
-    float line = exp(-pow(dr / 0.035, 2.0));
-    float glow = exp(-pow(dr / 0.22, 2.0));
+    float w = 0.014 + 0.012 * hi;
+    float line = 1.0 - smoothstep(w, w + aa * 1.5, abs(dr));
+    float glow = exp(-pow(dr / 0.13, 2.0));
     float arc = a * ri - ph;
     float period = 6.2831853 * ri / max(3.0, floor(6.2831853 * ri / 1.7));
-    float chev = chevron(arc, dr, dir, period) * smoothstep(0.24, 0.05, abs(dr));
-    vec3 base = mix(vec3(0.75, 0.9, 1.0), vec3(1.0, 0.62, 0.22), warn);
+    float chev = chevron(arc, dr, dir, period, aa) * (1.0 - smoothstep(0.13, 0.13 + aa * 1.5, abs(dr)));
     float wflash = warn * (0.5 + 0.5 * sin(uTime * 25.0)) * step(0.01, warn);
-    float k = 0.10 + 0.25 * hi + 0.18 * uBeat + 0.5 * wflash;
-    col = base * (line * k + chev * (0.10 + 0.22 * hi + 0.16 * uBeat + 0.3 * wflash) + glow * (0.015 + 0.04 * hi));
-    if (hi > 0.5) col += vec3(0.1, 0.55, 0.7) * (glow * 0.12 + line * 0.25);
-    alpha = 1.0;
+    vec3 tint = mix(vec3(1.0, 0.92, 0.80), vec3(0.45, 0.92, 1.05), hi);
+    tint = mix(tint, vec3(1.0, 0.6, 0.18), min(1.0, warn * 1.3));
+    float aL = line * (0.2 + 0.34 * hi + 0.14 * uBeat + 0.45 * wflash);
+    float aC = chev * (0.2 + 0.32 * hi + 0.10 * uBeat + 0.45 * wflash);
+    float aG = glow * (0.03 + 0.07 * hi + 0.04 * uBeat);
+    float al = clamp(max(aL, aC) + aG, 0.0, 1.0);
+    acc += vec4(tint * al, al);
   }
-  // launch orbit
+  // launch orbit (dashed)
   float dO = r - uOrbitR;
-  float orbitLine = exp(-pow(dO / 0.05, 2.0)) * (0.5 + 0.5 * step(0.5, fract(a * uOrbitR / 0.8 - uTime * 2.0)));
-  col += vec3(0.4, 0.85, 1.0) * orbitLine * uOrbit * 0.6;
+  float orbitLine = (1.0 - smoothstep(0.03, 0.03 + aa * 1.5, abs(dO))) * step(0.5, fract(a * uOrbitR / 0.8 - uTime * 2.0));
+  float ao = orbitLine * uOrbit * 0.8;
+  acc += vec4(vec3(0.45, 0.92, 1.05) * ao, ao) * (1.0 - acc.a);
   // target highlight halo
   float outer = uR0 + float(uN - 1) * uSp;
-  float halo = exp(-pow((r - outer - 0.9) / 0.35, 2.0));
-  col += vec3(0.45, 1.0, 0.75) * halo * uTarget * (0.6 + 0.3 * sin(uTime * 8.0));
-  gl_FragColor = vec4(col * uAlpha, 1.0);
+  float halo = exp(-pow((r - outer - 0.9) / 0.3, 2.0)) * uTarget * (0.55 + 0.3 * sin(uTime * 8.0));
+  acc += vec4(vec3(0.5, 1.2, 0.85) * halo, halo * 0.8) * (1.0 - acc.a);
+  gl_FragColor = acc * uAlpha;
 }
 `;
 
@@ -95,7 +100,7 @@ export class StormRings {
     };
     const mat = new THREE.ShaderMaterial({
       vertexShader: vert, fragmentShader: frag, uniforms: this.uniforms,
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      transparent: true, depthWrite: false, premultipliedAlpha: true, blending: THREE.NormalBlending,
     });
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.position.set(storm.cx, 0.02, -storm.cy);

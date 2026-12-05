@@ -6,14 +6,14 @@ const geoCache = {};
 function cached(key, fn) { return geoCache[key] || (geoCache[key] = fn()); }
 
 export const ACCENT = {
-  player: new THREE.Color(0.3, 1.0, 1.3),
+  player: new THREE.Color(0.06, 0.78, 1.1),
   food: new THREE.Color(0.12, 1.7, 0.32),
   threat: new THREE.Color(2.6, 0.14, 0.07),
   amber: new THREE.Color(2.2, 0.95, 0.08),
 };
 
-function hullMaterial(tint = 0x3a3f46) {
-  return new THREE.MeshStandardMaterial({ color: tint, metalness: 0.85, roughness: 0.38, flatShading: true });
+function hullMaterial(tint = 0x3a3f46, metal = 0.85, rough = 0.38) {
+  return new THREE.MeshStandardMaterial({ color: tint, metalness: metal, roughness: rough, flatShading: true });
 }
 function glowMaterial(color) {
   return new THREE.MeshBasicMaterial({ color: color.clone(), toneMapped: false });
@@ -67,7 +67,8 @@ export function haloTexture() {
     const g = c.getContext('2d');
     const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
     grd.addColorStop(0, 'rgba(255,255,255,1)');
-    grd.addColorStop(0.25, 'rgba(255,255,255,0.45)');
+    grd.addColorStop(0.22, 'rgba(255,255,255,0.55)');
+    grd.addColorStop(0.5, 'rgba(255,255,255,0.1)');
     grd.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
     const t = new THREE.CanvasTexture(c);
@@ -85,13 +86,25 @@ function haloMesh(color, size) {
   return m;
 }
 
+// dark contact shadow: separates creatures from the bright cloud deck
+function shadowMesh(size, opacity) {
+  const geo = cached('haloGeo', () => { const g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2); return g; });
+  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    map: haloTexture(), color: 0x000000, transparent: true, opacity, depthWrite: false,
+  }));
+  m.scale.set(size, 1, size * 0.7);
+  m.position.y = -0.3;
+  m.renderOrder = 1;
+  return m;
+}
+
 // --- shark ----------------------------------------------------------------
-export function buildShark(accent, { hull = 0x3b4048, size = 1 } = {}) {
+export function buildShark(accent, { hull = 0x3b4048, size = 1, metal = 0.85, shadow = 0.35 } = {}) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
-  const hullMat = hullMaterial(hull);
-  const darkMat = hullMaterial(0x1d2126);
+  const hullMat = hullMaterial(hull, metal, 0.42);
+  const darkMat = hullMaterial(0x15191e, metal, 0.5);
   const glow = glowMaterial(accent);
 
   const b = new THREE.Mesh(sharkBodyGeo(), hullMat);
@@ -145,8 +158,9 @@ export function buildShark(accent, { hull = 0x3b4048, size = 1 } = {}) {
   tseam.scale.set(0.05, 0.05, 0.5); tseam.rotation.y = Math.PI / 2;
   tail2.add(tseam);
 
-  const halo = haloMesh(accent, 2.4);
+  const halo = haloMesh(accent, 1.7);
   root.add(halo);
+  root.add(shadowMesh(1.6, shadow));
   root.scale.setScalar(size);
   return { root, body, tail, tail2, glow, halo, seams, kind: 'shark' };
 }
@@ -196,7 +210,8 @@ export function buildBlowfish(accent) {
     e.position.set(0.2, 0.08, z);
     body.add(e);
   }
-  const halo = haloMesh(accent, 1.7);
+  const halo = haloMesh(accent, 1.15);
   root.add(halo);
+  root.add(shadowMesh(0.9, 0.3));
   return { root, body, spikes, tail, glow, halo, kind: 'fish' };
 }
