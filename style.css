@@ -46,8 +46,8 @@ html, body {
 #stats-right small { font-size: 11px; color: var(--dim); letter-spacing: 0.25em; }
 
 #hint {
-  position: absolute; bottom: max(26px, calc(env(safe-area-inset-bottom) + 14px)); left: 50%; transform: translateX(-50%);
-  max-width: 90vw; text-align: center; font-size: 16px; letter-spacing: 0.04em; color: var(--ink);
+  position: absolute; top: calc(max(14px, env(safe-area-inset-top)) + 46px); left: 50%; transform: translateX(-50%);
+  max-width: 90vw; text-align: center; font-size: 15px; letter-spacing: 0.04em; color: var(--ink);
   background: rgba(14, 10, 10, 0.45); padding: 9px 18px; border-radius: 22px; backdrop-filter: blur(6px);
   transition: opacity 0.4s; opacity: 0;
 }
@@ -111,6 +111,7 @@ html, body {
 @media (max-width: 640px) {
   #meter-wrap { top: calc(max(12px, env(safe-area-inset-top)) + 40px); width: 88vw; }
   #meter-label { display: none; }
+  #hint { top: calc(max(12px, env(safe-area-inset-top)) + 64px); font-size: 13px; }
   #stats-left, #stats-right { font-size: 19px; }
   .controls { font-size: 13px; }
   .pill { font-size: 10px; padding: 6px 10px; }
