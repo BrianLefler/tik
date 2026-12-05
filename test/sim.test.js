@@ -285,3 +285,11 @@ test('win screen stats are reported', () => {
   assert.equal(sim.state, 'won');
   assert.ok(win.seconds > 0 && win.storms >= 1);
 });
+
+test('a sloppy "human" bot (off-beat presses, hesitation) still wins', () => {
+  for (let seed = 1; seed <= 4; seed++) {
+    const sim = new Sim({ seed });
+    runBot(sim, new Bot({ missRate: 0.06, lazy: 0.2, seed }), 12000);
+    assert.equal(sim.state, 'won', `seed ${seed}`);
+  }
+});

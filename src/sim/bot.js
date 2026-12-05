@@ -1,6 +1,7 @@
 // A pure autopilot. Call decide(sim) exactly on each integer beat; it returns
 // -1 (inward), 0 (stay) or +1 (outward). Used by Node tests and ?autoplay=1.
 import { CFG } from './config.js';
+import { mulberry32 } from './rng.js';
 import {
   advanceMover, startGlide, moverXY, speedOf, radiusOf, isThreat, isFood, dirAt, wrap, angDiff, ringRadius,
 } from './sim.js';
@@ -19,6 +20,10 @@ export class Bot {
    */
   constructor(opts = {}) {
     this.priority = opts.priority || 'balanced';
+    // "human" imperfections (0 = perfect autopilot)
+    this.missRate = opts.missRate || 0;   // chance a move lands off-beat
+    this.lazy = opts.lazy || 0;           // chance to hesitate on a beat
+    this.rng = mulberry32(opts.seed || 1);
     this.jumpBeats = 0;
     this.stormBeats = 0;
     this.lastStorm = null;
@@ -32,6 +37,7 @@ export class Bot {
 
   decide(sim) {
     if (sim.state !== 'play') return 0;
+    if (this.lazy && this.rng() < this.lazy) return 0;
     const p = sim.player;
     const storm = sim.activeStorm;
     if (storm.id !== this.lastStorm) { this.lastStorm = storm.id; this.stormBeats = 0; }
@@ -239,8 +245,13 @@ export class Bot {
 export function runBot(sim, bot, maxBeats, onBeat) {
   for (let b = 0; b < maxBeats; b++) {
     const dir = bot.decide(sim);
-    if (dir) sim.input(dir, sim.beat);
-    sim.step(1);
+    if (dir && bot.missRate && bot.rng() < bot.missRate) {
+      // a sloppy press: lands mid-beat
+      sim.step(0.45); sim.input(dir, sim.beat); sim.step(0.55);
+    } else {
+      if (dir) sim.input(dir, sim.beat);
+      sim.step(1);
+    }
     if (onBeat && onBeat(sim) === false) break;
     if (sim.state === 'won') break;
   }
