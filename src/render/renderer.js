@@ -9,8 +9,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CFG } from '../sim/config.js';
 import { dirAt, wrap, angDiff } from '../sim/sim.js';
-import { createClouds } from './clouds.js';
-import { StormRings } from './rings.js';
+import { createClouds, MAXL } from './clouds.js';
 import { FX } from './fx.js';
 import { buildShark, buildBlowfish, ACCENT } from './models.js';
 
@@ -94,7 +93,7 @@ export class Renderer {
     this.composer.addPass(new OutputPass());
 
     this.fx = new FX(this.scene);
-    this.rings = new Map();       // storm id -> StormRings
+    this.lanes = new Map();       // storm id -> lane phase state
     this.models = new Map();      // creature id -> {model, ...}
     this.player = buildShark(ACCENT.player, { hull: 0x232b35, size: 1.65, metal: 0.55, shadow: 0.55 });
     this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.1);
@@ -110,6 +109,7 @@ export class Renderer {
     this.flowTime = 0;
     this.flash = 0;
     this.flounderFx = 0;
+    this.orbitVis = 0;
     this.jumpFx = 0;
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -227,8 +227,7 @@ export class Renderer {
   clearModels() {
     for (const [, m] of this.models) this.scene.remove(m.model.root);
     this.models.clear();
-    for (const [, r] of this.rings) { this.scene.remove(r.mesh); r.dispose(); }
-    this.rings.clear();
+    this.lanes.clear();
   }
 
   // ---------------------------------------------------------------- frame
@@ -253,27 +252,10 @@ export class Renderer {
     // storms near the camera focus
     const focusR = this.cam.dist * 1.3 + 20;
     const near = sim.world.stormsNear(this.cam.fx, this.cam.fy, focusR);
-    const jumpMode = p.mode === 'jump' || (p.mode === 'glide' && sim.speedMul > 1);
+    const jumpMode = sim.inJumpView;
     const tgt = p.mode === 'jump' ? sim.jumpTarget() : null;
-    const keep = new Set();
-    for (const s of near) {
-      sim.materialize(s);
-      keep.add(s.id);
-      let rr = this.rings.get(s.id);
-      if (!rr) { rr = new StormRings(s); this.rings.set(s.id, rr); this.scene.add(rr.mesh); }
-      const active = s.id === storm.id;
-      const hi = active && (p.mode === 'stream' || p.mode === 'glide' || p.mode === 'flounder') ? (p.glide ? p.glide.toRing : p.ring) : -1;
-      rr.update(sim, dtBeats, {
-        hi, beat: active ? pulse : pulse * 0.3, dt, time: this.time,
-        alpha: active ? 1 : jumpMode || p.mode === 'flight' ? 0.75 : 0.3,
-        orbit: active && jumpMode ? 1 : 0,
-        target: (tgt && tgt.storm && tgt.storm.id === s.id) || (p.mode === 'flight' && p.flight && p.flight.targetId === s.id) ? 1 : 0,
-      });
-    }
-    for (const [id, rr] of this.rings) {
-      if (!keep.has(id)) { this.scene.remove(rr.mesh); rr.dispose(); this.rings.delete(id); }
-    }
-
+    for (const s of near) sim.materialize(s);
+    const warn = this.updateLanes(sim, near, dtBeats);
     // creatures
     const seen = new Set();
     for (const s of near) {
@@ -292,13 +274,25 @@ export class Renderer {
     this.updateCamera(sim, dt, playing);
 
     // clouds
+    const hi = p.mode === 'stream' || p.mode === 'glide' || p.mode === 'flounder' ? (p.glide ? p.glide.toRing : p.ring) : -1;
+    this.orbitVis += ((jumpMode ? 1 : 0) - this.orbitVis) * Math.min(1, dt * 5);
+    const targetId = tgt && tgt.storm ? tgt.storm.id : p.mode === 'flight' && p.flight ? p.flight.targetId : null;
     const storms = near
-      .map((s) => ({ s, d: Math.hypot(s.cx - this.cam.fx, s.cy - this.cam.fy) }))
+      .map((s) => ({ s, d: Math.hypot(s.cx - this.cam.fx, s.cy - this.cam.fy) - s.outerR }))
       .sort((a, b) => a.d - b.d)
-      .map(({ s }) => ({ cx: s.cx, cy: s.cy, outerR: s.outerR, spin: s.spin, hue: s.hue, emph: s.id === storm.id ? 1 : 0 }));
+      .map(({ s }) => ({
+        id: s.id, cx: s.cx, cy: s.cy, outerR: s.outerR, spin: s.spin, hue: s.hue, n: s.n,
+        active: s.id === storm.id, dirMask: 0, phases: this.lanes.get(s.id).phase,
+      }));
+    const c = this.cam;
+    const fwd = this.camMode === 'forward';
     this.clouds.update({
-      time: this.flowTime, pulse, focusX: this.cam.fx, focusY: this.cam.fy,
-      size: Math.max(60, this.cam.dist * 4), storms,
+      time: this.flowTime, pulse,
+      eyeX: fwd ? c.ex : c.fx, eyeY: fwd ? c.ey : c.fy, camPos: this.camera.position,
+      size: fwd ? 900 : Math.max(80, c.dist * 8),
+      fadeNear: fwd ? 30 + 40 * this.jumpFx : c.dist * 1.1, fadeFar: fwd ? 170 + 120 * this.jumpFx : c.dist * 2.8,
+      storms, warn, hi, orbit: this.orbitVis, target: targetId,
+      targetAmt: targetId ? 0.6 + 0.3 * Math.sin(this.time * 8) : 0, flick: this.time * 25,
     });
 
     this.fx.update(dt);
@@ -316,6 +310,39 @@ export class Renderer {
     this.gl.render(this.clouds.scene, this.camera);
     this.gl.setRenderTarget(null);
     this.composer.render(dt);
+  }
+
+  /** accumulate each lane's rotation in beat-time (continuous across tempo changes and reversals) */
+  updateLanes(sim, near, dtBeats) {
+    const active = sim.activeStorm;
+    const warn = new Array(MAXL).fill(0);
+    for (const s of near) {
+      let L = this.lanes.get(s.id);
+      if (!L) {
+        L = { phase: new Array(MAXL).fill(0), lastDir: new Array(MAXL).fill(0), revBeat: new Array(MAXL).fill(-99) };
+        for (let k = 0; k < MAXL; k++) L.phase[k] = Math.random() * Math.PI * 2;
+        this.lanes.set(s.id, L);
+      }
+      const isActive = s.id === active.id;
+      const v = 0.8 * CFG.playerSpeed * (isActive ? sim.moveScale : sim.speedScale);
+      for (let k = 0; k <= s.n; k++) {
+        const lane = Math.min(k, s.n - 1);
+        const st = s.state.streams[lane];
+        const dir = dirAt(s, lane, sim.beat);
+        if (L.lastDir[k] && dir !== L.lastDir[k]) L.revBeat[k] = sim.beat;
+        L.lastDir[k] = dir;
+        let f = 1;
+        if (isActive) {
+          const toRev = st.nextRev - sim.beat;
+          if (toRev > 0 && toRev <= 2) f = toRev / 2;                   // slow to a stop...
+          f = Math.min(f, Math.max(0, Math.min(1, sim.beat - L.revBeat[k]))); // ...then spin up the other way
+          if (k < s.n && toRev > 0 && toRev <= CFG.reverseWarnBeats + 0.01) warn[k] = 1 - toRev / (CFG.reverseWarnBeats + 1);
+        }
+        const r = k < s.n ? CFG.ringR0 + k * CFG.ringSpacing : s.outerR + CFG.orbitGap;
+        L.phase[k] = (L.phase[k] + (dir * f * v / r) * dtBeats) % (Math.PI * 2);
+      }
+    }
+    return warn;
   }
 
   updateCreature(c, storm, sim, beat, dt) {
@@ -453,6 +480,63 @@ export class Renderer {
   }
 
   updateCamera(sim, dt, playing) {
+    // smooth hand-over when the camera mode changes
+    if (this.lastMode !== this.camMode) {
+      if (this.lastMode) { this.blendFrom = { pos: this.camera.position.clone(), quat: this.camera.quaternion.clone(), fov: this.camera.fov }; this.blendT = 0; }
+      this.lastMode = this.camMode;
+      this.cam.init = false;
+      if (this.camMode === 'forward') this.fwd = null;
+    }
+    if (playing && this.camMode === 'forward') this.updateForwardCamera(sim, dt);
+    else { this.updateTopCamera(sim, dt, playing); this.camera.fov += (42 - this.camera.fov) * Math.min(1, dt * 3); }
+    if (this.blendFrom && this.blendT < 1) {
+      this.blendT = Math.min(1, this.blendT + dt / 0.7);
+      const k = 1 - Math.pow(1 - this.blendT, 3);
+      this.camera.position.lerpVectors(this.blendFrom.pos, this.camera.position, k);
+      this.camera.quaternion.slerpQuaternions(this.blendFrom.quat, this.camera.quaternion, k);
+    }
+    this.camera.updateProjectionMatrix();
+    this.cam.ex = this.camera.position.x; this.cam.ey = -this.camera.position.z;
+  }
+
+  /** chase camera behind and above the shark, looking along its travel toward the horizon */
+  updateForwardCamera(sim, dt) {
+    const p = sim.player;
+    const e = this.pEntry || { yaw: 0 };
+    let heading = e.yaw;
+    if (p.mode === 'flight') heading = Math.atan2(p.hy, p.hx);
+    const jv = sim.inJumpView;
+    const flight = p.mode === 'flight';
+    // [back, height, ahead]
+    const want = jv ? [18, 21, 34] : flight ? [11, 8, 30] : [7.5, 6.0, 12];
+    let f = this.fwd;
+    if (!f) f = this.fwd = { yaw: heading, back: want[0], hgt: want[1], ahead: want[2], x: p.x, y: p.y };
+    const kYaw = 1 - Math.exp(-dt * (flight ? 3 : 2.6));
+    f.yaw += angDiff(f.yaw, heading) * kYaw;
+    const kz = 1 - Math.exp(-dt * 2);
+    f.back += (want[0] - f.back) * kz; f.hgt += (want[1] - f.hgt) * kz; f.ahead += (want[2] - f.ahead) * kz;
+    const kp = 1 - Math.exp(-dt * 10);
+    f.x += (p.x - f.x) * kp; f.y += (p.y - f.y) * kp;
+    const [sx, sy] = this.fx.shakeOffset(this.time);
+    const hx = Math.cos(f.yaw), hy = Math.sin(f.yaw);
+    this.camera.position.set(f.x - hx * f.back + sx, f.hgt, -(f.y - hy * f.back + sy));
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(f.x + hx * f.ahead, 0, -(f.y + hy * f.ahead));
+    this.camera.fov += (58 - this.camera.fov) * Math.min(1, dt * 3);
+    this.camera.far = 1500;
+    this.cam.fx = f.x + hx * f.ahead * 0.6; this.cam.fy = f.y + hy * f.ahead * 0.6; this.cam.dist = 30;
+  }
+
+  /** +1 = outward, -1 = inward for a screen side (+1 right, -1 left) in forward mode */
+  sideToDir(side, sim) {
+    const storm = sim.activeStorm, p = sim.player;
+    const v = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion); // screen right in world
+    const rx = p.x - storm.cx, ry = p.y - storm.cy;                                // outward (sim coords)
+    const dot = v.x * rx + -v.z * ry;
+    return (dot >= 0 ? 1 : -1) * side;
+  }
+
+  updateTopCamera(sim, dt, playing) {
     const p = sim.player;
     const storm = sim.activeStorm;
     const c = this.cam;
@@ -471,7 +555,7 @@ export class Renderer {
       dist = Math.max((t.outerR + 4) / tanH / Math.min(1, aspect), Math.min(60, dT * 0.9 + 18));
       up = Math.atan2(p.y - t.cy, p.x - t.cx);
       if (fixed) up = Math.PI / 2;
-    } else if (p.mode === 'jump' || (p.mode === 'glide' && sim.speedMul > 1)) {
+    } else if (sim.inJumpView) {
       const tg = sim.jumpTarget();
       const ahead = tg.direct ? Math.min(24, tg.dist * 0.5) : 14;
       fx = p.x + tg.hx * ahead; fy = p.y + tg.hy * ahead;
@@ -503,7 +587,6 @@ export class Renderer {
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(tx, 0, -ty);
     this.camera.far = c.dist * 6 + 200;
-    this.camera.updateProjectionMatrix();
   }
 
   /** smallest camera distance that keeps a circle inside the safe screen area */

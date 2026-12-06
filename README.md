@@ -17,14 +17,18 @@ served over HTTP; opening `index.html` as a `file://` URL won't load the ES modu
 
 ## Play
 
-Every stream (ring) carries you along its current. Changing streams is your only control,
-and a change only works **on the beat**.
+Every storm is a whirlpool of cloud lanes. Each lane (stream) is its own band of streaky cloud
+flowing in its current's direction, and it carries you along with it. Your lane glows brighter. A lane
+about to reverse flickers amber, then visibly slows, stops and turns. Changing lanes is your only
+control, and a change only works **on the beat**.
 
 | Action | Keyboard | Touch / mouse |
 | --- | --- | --- |
-| Swim outward one stream | ↑ / W / → / D | tap the top half |
-| Swim inward one stream | ↓ / S / ← / A | tap the bottom half |
-| Toggle camera (orbit / fixed) | C | CAM button |
+| Swim outward one stream | ↑ / W (also → / D in orbit and fixed view) | tap the top half |
+| Swim inward one stream | ↓ / S (also ← / A in orbit and fixed view) | tap the bottom half |
+| Forward view: move to the lane on that side of the screen | ← / A, → / D | tap the left / right half |
+| Cycle camera (orbit / fixed / forward) | C | CAM button |
+| Settings (camera, game speed, launch-prep speed, audio offset) | Esc | ⚙ button |
 | Mute | M | SOUND button |
 | Audio offset ±10 ms (if the beat feels late, e.g. Bluetooth) | [ / ] | — |
 
@@ -36,9 +40,12 @@ and a change only works **on the beat**.
   wait too long. Their glow turns from green to amber to red as a warning.
 - Fill the **satiety** meter to win. It drains slowly, and if it empties you starve.
 - Dying sends you back to the first storm with the same map.
-- **Leaping:** from the outermost stream, move outward on the beat to enter jump view. Time runs 3×
-  faster and a trajectory line shows where you'd go. Move outward on the beat again to launch, or inward
-  to cancel.
+- **Leaping:** from the outermost stream, move outward on the beat to enter jump view: you circle the
+  launch orbit (a faint band outside the storm) and a trajectory line shows where you'd go. The target
+  storm's rim lights up green; aim is forgiving. Move outward on the beat again to launch, or inward to
+  cancel. The tempo never changes for jumps; flights take roughly 4 to 8 beats.
+- Blowfish drift slowly, sleeping or armed. Armed ones form gates and walls with gaps. Every storm has one
+  lane that never arms, and arriving creatures are shoved away from your landing point.
 - The tempo creeps up the longer you play cleanly, and the music adds layers as it does.
 
 ## URL parameters
@@ -47,8 +54,15 @@ and a change only works **on the beat**.
 - `?autoplay=1` lets the built-in bot play with perfect timing. Combine it with `mute=1` to start
   without the title screen.
 - `?mute=1` turns all audio off. The game then runs on a silent clock.
-- `?cam=orbit|fixed` sets the camera mode. `orbit` turns the camera so outward is always up the screen.
-  `fixed` keeps north up and the storm circles on screen. The choice is saved in localStorage.
+- `?cam=orbit|fixed|forward` sets the camera mode. `orbit` turns the camera so outward is always up the
+  screen. `fixed` keeps north up and the storm circles on screen. `forward` is a chase camera behind and
+  above the shark, looking along its travel toward the horizon.
+- `?speed=X` sets the game speed: a movement multiplier for everything (you, rivals, blowfish, flights),
+  from 0.5 to 4 in steps of 0.25. Default 2. It never changes the tempo.
+- `?prep=X` sets an extra movement multiplier that applies only in jump view, from 1 to 3. Default 1.
+
+Settings changed in the panel take effect immediately and are saved in localStorage (`tik.*` keys).
+URL parameters override the saved values.
 
 `window.__game` exposes the live simulation (`__game.sim`), renderer, clock and music for debugging.
 
@@ -64,9 +78,11 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 - rhythm judgement, floundering and tempo
 - eating, waking blowfish and current reversals
 - death and restart, and starvation
-- jump view, cancelling and launching. Every launch must land in another storm.
+- jump view, cancelling and launching. Every launch must land in another storm, and the tempo stays put.
+- the speed sliders: angular speed scales linearly, and there is no tunnelling at 4×
+- blowfish speed, the never-armed safe lane and safe arrivals
 - juvenile chases and predator evasion
-- whole games: a perfect bot and a sloppy one must both win stage one
+- whole games: a perfect bot and a sloppy one must both win stage one at 2×, with smoke runs at 0.5× and 4×
 
 ## Layout
 
@@ -77,8 +93,7 @@ src/clock.js               lookahead beat clock (audio clock or performance.now)
 src/audio.js               procedural music and sound effects (WebAudio)
 src/hud.js                 DOM HUD, popups, tutorial hints, overlays
 src/render/renderer.js     scene, camera, post-processing (bloom, grade, vignette)
-src/render/clouds.js       gas-giant cloud shader (rendered at reduced resolution)
-src/render/rings.js        stream / current visualisation shader
+src/render/clouds.js       gas-giant cloud shader with the storm lanes, plus sky dome (reduced resolution)
 src/render/models.js       procedural shark and blowfish models
 src/render/fx.js           particles, shockwaves, screen shake
 src/sim/config.js          all gameplay tuning numbers
