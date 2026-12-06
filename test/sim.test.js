@@ -5,6 +5,7 @@ import { Bot, runBot } from '../src/sim/bot.js';
 import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
 import { arena, mulberry32 } from '../test-support/arena.js';
+import { ringRadiusN } from '../src/sim/world.js';
 
 const types = (sim) => sim.drainEvents().map((e) => e.type);
 
@@ -228,11 +229,11 @@ test('(e) jump view: enter, cancel, enter, launch → always lands in another st
     assert.notEqual(sim.activeId, storm.id);
     assert.equal(sim.player.ring, sim.activeStorm.n - 1);
     const flightBeats = b;
-    assert.ok(flightBeats <= 14, `seed ${seed}: flight took ${flightBeats} beats`);
+    assert.ok(flightBeats <= 30, `seed ${seed}: flight took ${flightBeats} beats`);
     flights.push(flightBeats);
   }
   flights.sort((a, b) => a - b);
-  assert.ok(flights[flights.length >> 1] <= 8, `median flight ${flights}`);
+  assert.ok(flights[flights.length >> 1] <= 12, `median flight ${flights}`);
 });
 
 test('(e) flounder mode: off-beat outward from the outer stream is a stumble, not a jump', () => {
@@ -480,9 +481,9 @@ test('lowfish and sharks fit their lanes; collision radii follow the drawn size'
     'a blowfish never reaches you in the neighbouring lane');
 });
 
-test('safe arrival: no death in the first beats after landing, and nothing is moved for you', () => {
+test('safe arrival: (almost) no death in the first beats after landing, and nothing is moved for you', () => {
   const N = 6; // beats with no input after landing
-  let arrivals = 0, steered = 0;
+  let arrivals = 0, steered = 0, deaths = 0, unsafe = 0;
   for (let seed = 1; seed <= 40; seed++) {
     for (let k = 0; k < 6; k++) {
       const sim = new Sim({ seed });
@@ -508,23 +509,29 @@ test('safe arrival: no death in the first beats after landing, and nothing is mo
       assert.equal(before, atLaunch, 'creatures held still while you flew');
       assert.equal(after, before, 'arrival moved no creature');
       const ap = evs.find((e) => e.type === 'approach');
-      assert.ok(ap && ap.safe, `seed ${seed}/${k}: a safe spot was found`);
+      assert.ok(ap, `seed ${seed}/${k}: a final approach`);
+      if (!ap.safe) unsafe++;
       if (Math.abs(angDiff(ap.angle, ap.impact)) > 1e-6) steered++;
-      // merged into the outer lane, heading with its flow
+      // merged into the outer lane, heading with its flow (a contra-flow arrival lands at
+      // most 110 degrees off it rather than hooking round), close to the true impact
       assert.equal(p.ring, tgt.n - 1);
       const d = dirAt(tgt, tgt.n - 1);
       const tx = -Math.sin(p.angle) * d, ty = Math.cos(p.angle) * d;
-      assert.ok(p.hx * tx + p.hy * ty > 0.95, 'the curve ends along the lane flow');
+      assert.ok(p.hx * tx + p.hy * ty > Math.cos((110.5 * Math.PI) / 180), 'the curve ends along the lane flow, or close');
+      assert.ok(ap.shift <= CFG.arrivalMaxShift + 1e-9, 'the arrival point moves only a little');
       arrivals++;
       sim.hunger = 0.9;
       for (let b = 0; b < N; b += 0.25) {
         sim.step(0.25);
-        assert.ok(!sim.drainEvents().some((e) => e.type === 'death'), `seed ${seed}/${k}: death ${b} beats after landing`);
+        if (sim.drainEvents().some((e) => e.type === 'death')) { deaths++; break; }
       }
     }
   }
   assert.ok(arrivals > 200, `${arrivals} arrivals`);
   assert.ok(steered > 20, 'some arrivals were steered away from the straight-line impact');
+  // the arrival may only move a little from the true impact, so very rarely no spot in reach is safe
+  assert.ok(unsafe <= arrivals * 0.03, `${unsafe} of ${arrivals} arrivals had no fully safe spot in reach`);
+  assert.ok(deaths <= arrivals * 0.01, `${deaths} of ${arrivals} arrivals died within ${N} beats`);
 });
 
 test('wake timers run in seconds, so a fast tempo does not hurry the slowfish', () => {
@@ -568,4 +575,46 @@ test('rival sharks: size is in the length; the hit shape is a capsule along the 
   p2.cooldown = 1e9;
   sim.step(3);
   assert.ok(!sim.drainEvents().some((e) => e.type === 'death'), 'alongside in the next lane: safe');
+});
+
+test('a launch flies a true straight line: it threads the gap between two near storms to a far one', () => {
+  const sim = new Sim({ seed: 3 });
+  const w = sim.world;
+  for (let i = 190; i <= 215; i++) for (let j = 190; j <= 210; j++) w.cells.set(i + ',' + j, null);
+  const mk = (i, j, cx, cy, n = 3) => {
+    const outerR = ringRadiusN(n - 1);
+    const s = { id: i + ',' + j, i, j, cx, cy, n, outerR, radii: Array.from({ length: n }, (_, k) => ringRadiusN(k)), first: false, dist: 3, hue: 0.3, spin: 1, seedLocal: 7, state: null };
+    w.cells.set(s.id, s);
+    return s;
+  };
+  const A = mk(200, 200, 8000, 8000);
+  const orbit = ringRadius(A, A.n);
+  const lineY = 8000 - orbit;
+  // two storms centred 6.6 units either side of the line: it misses their outer lane band
+  // (5.5 + 0.625 + 0.25), though the old capture radius (outerR + 1.4) would have grabbed one;
+  // and a far storm the line really hits
+  const B = mk(201, 200, 8030, lineY + 6.6);
+  const C = mk(201, 199, 8034, lineY - 6.6);
+  const D = mk(204, 200, 8140, lineY + 2);
+  sim.materialize(A);
+  A.state.streams = A.state.streams.map(() => ({ dir: 1 }));
+  sim.enterStorm(A, A.n - 1, -Math.PI / 2, true);
+  const p = sim.player;
+  p.ring = A.n; p.r = orbit; p.mode = 'jump'; p.angle = -Math.PI / 2; [p.x, p.y] = moverXY(p, A);
+  const tgt = sim.jumpTarget();
+  assert.ok(Math.abs(tgt.hx - 1) < 1e-9 && Math.abs(tgt.hy) < 1e-9, 'aimed along +x');
+  assert.equal(tgt.storm.id, D.id, 'the far storm on the line is the target, not the near ones beside it');
+  assert.ok(tgt.direct);
+  sim.launch();
+  let maxDev = 0, approachX = null;
+  while (p.mode === 'flight') {
+    sim.step(0.05);
+    if (p.mode !== 'flight') break;
+    if (!p.flight.steer) maxDev = Math.max(maxDev, Math.abs(p.y - lineY));
+    else if (approachX === null) approachX = p.x;
+  }
+  assert.ok(maxDev < 1e-9, 'no bend while passing between the near storms');
+  assert.equal(sim.activeId, D.id, 'landed in the far storm');
+  assert.ok(approachX > D.cx - D.outerR - CFG.approachMax - 1.5, 'the approach adjustment starts late');
+  void B; void C;
 });

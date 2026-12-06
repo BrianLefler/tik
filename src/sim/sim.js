@@ -44,6 +44,24 @@ export function startGlide(m, storm, toRing, dur = CFG.glideBeats) {
   m.glide = { fromRing: m.glide ? m.glide.toRing : m.ring, toRing, fromR: m.r, toR: ringRadius(storm, toRing), t: 0, dur };
 }
 
+/**
+ * Where the straight line from (x, y) along unit (hx, hy) first crosses storm s's
+ * outer lane band (the lane's outer edge plus a small tolerance). With `lane`, the
+ * point where it meets the lane's centre line (or its closest approach if it only
+ * grazes the band). Returns {t, angle} or null.
+ */
+export function lineHit(s, x, y, hx, hy, lane = false) {
+  const Rl = ringRadius(s, s.n - 1);
+  const R = Rl + CFG.ringSpacing / 2 + CFG.aimTolerance;
+  const ox = s.cx - x, oy = s.cy - y;
+  const t = ox * hx + oy * hy;
+  const d2 = ox * ox + oy * oy - t * t;
+  if (d2 > R * R || t <= 0) return null;
+  const Rx = lane ? Rl : R;
+  const th = d2 <= Rx * Rx ? t - Math.sqrt(Rx * Rx - d2) : t;
+  return { t: th, angle: Math.atan2(y + hy * th - s.cy, x + hx * th - s.cx) };
+}
+
 /** cubic Hermite point and tangent: c = {x0, y0, t0x, t0y, x1, y1, t1x, t1y} */
 export function hermite(c, u) {
   const u2 = u * u, u3 = u2 * u;
@@ -439,27 +457,36 @@ export class Sim {
     const d = dirAt(origin, origin.n - 1, this.beat);
     // tangent in direction of travel
     const hx = -Math.sin(p.angle) * d, hy = Math.cos(p.angle) * d;
+    // A launch flies a TRUE straight line. It is captured only by a storm the line
+    // actually crosses (its outer lane, plus a small tolerance): passing near a
+    // storm does nothing, so you can thread the gap between near storms.
     let best = null;
     for (const s of this.world.stormsNear(p.x, p.y, CFG.launchRange)) {
       if (s.id === origin.id) continue;
-      const R = s.outerR + CFG.aimTolerance;
-      const ox = s.cx - p.x, oy = s.cy - p.y;
-      const t = ox * hx + oy * hy;
-      if (t <= 0) continue;
-      const d2 = ox * ox + oy * oy - t * t;
-      if (d2 > R * R) continue;
-      const th = t - Math.sqrt(R * R - d2);
-      if (th <= CFG.launchRange && (!best || th < best.dist)) best = { storm: s, direct: true, dist: th, hx, hy };
+      const hit = lineHit(s, p.x, p.y, hx, hy);
+      if (hit && hit.t <= CFG.launchRange && (!best || hit.t < best.dist)) best = { storm: s, direct: true, dist: hit.t, hx, hy };
     }
     if (best) return best;
-    // No direct hit: the jet stream bends us into the nearest other storm.
-    let near = null, nd = Infinity;
-    for (const s of this.world.stormsNear(p.x, p.y, CFG.launchRange * 1.5)) {
+    // No hit at all: the storm nearest to the line AHEAD (never behind) takes the
+    // flight, which bends late and gently towards it.
+    let near = null, nd = Infinity, along = 0;
+    for (const s of this.world.stormsNear(p.x, p.y, CFG.launchRange)) {
       if (s.id === origin.id) continue;
-      const dd = Math.hypot(s.cx - p.x, s.cy - p.y) - s.outerR;
-      if (dd < nd) { nd = dd; near = s; }
+      const ox = s.cx - p.x, oy = s.cy - p.y;
+      const t = ox * hx + oy * hy;
+      if (t <= s.outerR) continue;
+      const perp = Math.abs(ox * hy - oy * hx) - s.outerR;
+      const score = perp + t * 0.08; // nearest to the line, then nearest along it
+      if (score < nd) { nd = score; near = s; along = t; }
     }
-    return { storm: near, direct: false, dist: nd, hx, hy };
+    if (!near) {
+      for (const s of this.world.stormsNear(p.x, p.y, CFG.launchRange)) {
+        if (s.id === origin.id) continue;
+        const dd = Math.hypot(s.cx - p.x, s.cy - p.y);
+        if (dd < nd) { nd = dd; near = s; along = dd; }
+      }
+    }
+    return { storm: near, direct: false, dist: along, hx, hy };
   }
 
   launch() {
@@ -467,47 +494,83 @@ export class Sim {
     const tgt = this.jumpTarget();
     p.mode = 'flight';
     p.hx = tgt.hx; p.hy = tgt.hy;
-    p.flight = { originId: this.activeId, targetId: tgt.storm.id, direct: tgt.direct, t: 0, steer: null };
-    this.materialize(tgt.storm);
-    // plan the arrival now (refined when the final approach begins)
     const s = tgt.storm;
+    p.flight = { originId: this.activeId, targetId: s.id, direct: tgt.direct, t: 0, steer: null, x0: p.x, y0: p.y };
+    this.materialize(s);
+    // plan the arrival now (refined when the final approach begins)
     const impact = this.impactAngle(s, p.x, p.y, p.hx, p.hy);
-    const eta = Math.max(0, Math.hypot(s.cx - p.x, s.cy - p.y) - s.outerR) / (CFG.launchSpeed * this.speedScale);
-    p.flight.plan = this.safeArrival(s, impact, this.beat + eta);
-    if (Math.hypot(s.cx - p.x, s.cy - p.y) <= s.outerR + CFG.steerDist) this.beginApproach(p.flight, s);
+    const fs = CFG.launchSpeed * this.speedScale;
+    p.flight.plan = this.safeArrival(s, impact, this.beat + tgt.dist / fs);
     this.emit('launch', { target: s.id, direct: tgt.direct, arriveAngle: p.flight.plan.angle });
+    this._maybeApproach(p.flight, s);
+  }
+
+  /** flight speed: brisk, and a long flight speeds up progressively after ~8 beats */
+  flightSpeed(f) {
+    return CFG.launchSpeed * this.speedScale * Math.min(3, 1 + 0.15 * Math.max(0, f.t - 8));
+  }
+
+  /** Start the final approach once it is close enough: about one beat out (a direct hit), later and gentle for a fallback. */
+  _maybeApproach(f, s) {
+    const p = this.player;
+    const fs = this.flightSpeed(f);
+    if (f.direct) {
+      const hit = lineHit(s, p.x, p.y, p.hx, p.hy, true);
+      const lead = Math.min(CFG.approachMax, Math.max(CFG.approachMin, fs * CFG.approachBeats));
+      if (hit && hit.t <= lead) this.beginApproach(f, s, hit.angle);
+      return;
+    }
+    // fallback: straight until the closest approach to the storm is near, then a long gentle bend
+    const ox = s.cx - p.x, oy = s.cy - p.y;
+    const t = ox * p.hx + oy * p.hy;
+    const perp = Math.abs(ox * p.hy - oy * p.hx);
+    const R = ringRadius(s, s.n - 1);
+    if (t - Math.sqrt(Math.max(0, R * R - Math.min(perp, R) ** 2)) <= Math.max(10, 2.2 * Math.max(0, perp - R) + 6) || t < 0) {
+      const ca = Math.atan2(p.y + p.hy * Math.max(0, t) - s.cy, p.x + p.hx * Math.max(0, t) - s.cx);
+      this.beginApproach(f, s, ca, true);
+    }
   }
 
   /** Where a flight along (hx, hy) from (x, y) would first meet the storm's outer lane (angle). */
   impactAngle(s, x, y, hx, hy) {
-    const R = ringRadius(s, s.n - 1);
-    const ox = s.cx - x, oy = s.cy - y;
-    const t = ox * hx + oy * hy;
-    const d2 = ox * ox + oy * oy - t * t;
-    // a grazing line meets the lane at its closest approach
-    const th = d2 <= R * R ? t - Math.sqrt(R * R - d2) : t;
-    return Math.atan2(y + hy * th - s.cy, x + hx * th - s.cx);
+    const hit = lineHit(s, x, y, hx, hy, true);
+    if (hit) return hit.angle;
+    const t = Math.max(0, (s.cx - x) * hx + (s.cy - y) * hy);
+    return Math.atan2(y + hy * t - s.cy, x + hx * t - s.cx);
   }
 
-  /** Start the final approach: pick the safe spot again and build the merge curve. */
-  beginApproach(f, s) {
+  /**
+   * The final approach: choose the safe spot near the true impact (within a small
+   * cap) and build a gentle banked merge curve into the outer lane there.
+   */
+  beginApproach(f, s, impact, fallback = false) {
     const p = this.player;
-    const fs = CFG.launchSpeed * this.speedScale;
-    const impact = this.impactAngle(s, p.x, p.y, p.hx, p.hy);
-    const near = Math.hypot(s.cx - p.x, s.cy - p.y) - ringRadius(s, s.n - 1);
-    const plan = this.safeArrival(s, impact, this.beat + (near * 1.3) / fs);
-    f.plan = plan;
+    const fs = this.flightSpeed(f);
     const R = ringRadius(s, s.n - 1);
+    const near = Math.max(0, Math.hypot(s.cx - p.x, s.cy - p.y) - R);
+    const plan = this.safeArrival(s, impact, this.beat + near / fs, Math.min(CFG.arrivalMaxShift, R * CFG.arrivalMaxAngle));
+    f.plan = plan;
     const d = dirAt(s, s.n - 1, this.beat);
     const ex = s.cx + R * Math.cos(plan.angle), ey = s.cy + R * Math.sin(plan.angle);
     const L = Math.hypot(ex - p.x, ey - p.y);
-    const k = Math.max(3, L * 1.1);
-    const c = { x0: p.x, y0: p.y, t0x: p.hx * k, t0y: p.hy * k, x1: ex, y1: ey, t1x: -Math.sin(plan.angle) * d * k, t1y: Math.cos(plan.angle) * d * k, u: 0, angle: plan.angle };
+    // end along the lane's flow, but never a hook: a contra-flow arrival lands angled
+    // (at most 110 degrees from its heading) and the current straightens it out
+    let tx = -Math.sin(plan.angle) * d, ty = Math.cos(plan.angle) * d;
+    const turn = Math.acos(Math.max(-1, Math.min(1, tx * p.hx + ty * p.hy)));
+    const maxTurn = (110 * Math.PI) / 180;
+    if (turn > maxTurn) {
+      const side = Math.sign(p.hx * ty - p.hy * tx) || 1; // rotate the flow tangent back toward the heading
+      const back = (turn - maxTurn) * side;
+      const c = Math.cos(-back), sn = Math.sin(-back);
+      [tx, ty] = [tx * c - ty * sn, tx * sn + ty * c];
+    }
+    const k0 = L * (fallback ? 1.2 : 0.9), k1 = L * 0.7;
+    const c = { x0: p.x, y0: p.y, t0x: p.hx * k0, t0y: p.hy * k0, x1: ex, y1: ey, t1x: tx * k1, t1y: ty * k1, u: 0, angle: plan.angle };
     let len = 0, [lx, ly] = hermite(c, 0);
     for (let i = 1; i <= 24; i++) { const [x, y] = hermite(c, i / 24); len += Math.hypot(x - lx, y - ly); lx = x; ly = y; }
     c.len = Math.max(0.5, len);
     f.steer = c;
-    this.emit('approach', { storm: s.id, angle: plan.angle, safe: plan.safe, impact });
+    this.emit('approach', { storm: s.id, angle: plan.angle, safe: plan.safe, impact, shift: plan.offset });
   }
 
   /**
@@ -518,7 +581,7 @@ export class Sim {
    * the lane inside. If no spot is fully safe, the safest one wins.
    * Pure prediction: no creature is moved.
    */
-  safeArrival(s, impact, beatArr) {
+  safeArrival(s, impact, beatArr, maxShift = Infinity) {
     const n = s.n, out = n - 1;
     const R = ringRadius(s, out);
     const ss = this.speedScale;
@@ -582,8 +645,8 @@ export class Sim {
       }
       return { first, inner };
     };
-    const step = 0.5 / R; // half a unit of arc
-    const maxK = Math.ceil(Math.PI / step);
+    const step = 0.25 / R; // a quarter unit of arc
+    const maxK = Math.min(Math.ceil(Math.PI / step), Math.floor(maxShift / (step * R) + 1e-9));
     let best = null;
     for (let k = 0; k <= maxK; k++) {
       for (const sg of k ? [1, -1] : [1]) {
@@ -662,12 +725,11 @@ export class Sim {
         const f = p.flight;
         f.t += dt;
         const tgt = this.world.byId(f.targetId);
-        const fs = CFG.launchSpeed * this.speedScale;
         if (f.steer) {
           // final approach: a smooth banked curve that merges into the outer lane
           // at the chosen safe spot, matching the lane's flow
           const c = f.steer;
-          c.u = Math.min(1, c.u + (fs * dt) / c.len);
+          c.u = Math.min(1, c.u + (this.flightSpeed(f) * dt) / c.len);
           const [x, y, tx, ty] = hermite(c, c.u);
           p.x = x; p.y = y;
           const tl = Math.hypot(tx, ty) || 1;
@@ -679,20 +741,11 @@ export class Sim {
           }
           break;
         }
-        if (!f.direct) {
-          // Last resort only: a launch whose line misses every storm within range
-          // is bent by the jet stream into the nearest storm. Aimed launches fly
-          // a true straight tangent line.
-          const want = Math.atan2(tgt.cy - p.y, tgt.cx - p.x);
-          const cur = Math.atan2(p.hy, p.hx);
-          const turn = CFG.homingTurn * this.speedScale * (1 + f.t * 0.3) * dt;
-          const dd = angDiff(cur, want);
-          const na = cur + Math.max(-turn, Math.min(turn, dd));
-          p.hx = Math.cos(na); p.hy = Math.sin(na);
-        }
+        // a true straight line until the final approach
+        const fs = this.flightSpeed(f);
         p.x += p.hx * fs * dt;
         p.y += p.hy * fs * dt;
-        if (Math.hypot(tgt.cx - p.x, tgt.cy - p.y) <= tgt.outerR + CFG.steerDist) this.beginApproach(f, tgt);
+        this._maybeApproach(f, tgt);
         break;
       }
       case 'dead':

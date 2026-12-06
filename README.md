@@ -84,16 +84,19 @@ control, and a change is only clean **on the beat**.
 - **Leaping:** from the outermost stream, move outward on the beat to enter jump view: you circle the
   launch orbit while the camera climbs high above the clouds. There is no aiming line: your shark's nose
   (and its wake) is the aim. Move outward on the beat again to leap along a dead-straight tangent, or
-  inward to cancel. Storms are forgiving to hit; only if your line misses everything within range does
-  the jet stream bend you into the nearest storm. Flights take roughly 4 to 12 beats. The tempo never
-  changes for jumps.
-- **Safe arrival.** Nothing is moved out of your way. When you launch (and again as the final approach
-  begins) the game predicts where every blowfish and predator in the target storm will be over the first
-  eight beats after you land, including predators cutting outwards to chase you, and picks the outer-lane
-  spot nearest your straight-line impact point where, with no input, nothing lethal comes within a
-  comfortable margin of you, and the lane inside is clear near you too. If no spot is fully safe it takes
-  the safest. In the last part of the flight the shark steers a smooth, banked curve into that spot and
-  merges into the outer lane along its flow.
+  inward to cancel. A leap flies a **true straight line**: a storm
+  catches you only if the line actually crosses its outer lane (with a quarter-unit tolerance), so you
+  can thread the gap between near storms to reach a far one, up to 200 units away. Long flights speed up
+  after about 8 beats. Only if the line crosses no storm at all does the flight bend, late and gently,
+  into the storm nearest the line ahead of you. The tempo never changes for jumps.
+- **Safe arrival.** Nothing is moved out of your way. When you launch, and again for the final approach
+  (about one beat of flight before impact), the game predicts where every blowfish and predator in the
+  target storm will be over the first eight beats after you land, including predators cutting outwards
+  to chase you. It picks the outer-lane spot nearest your true impact point, at most 3 units (or about
+  17 degrees of the lane) away, where with no input nothing lethal comes within a comfortable margin
+  of you and the lane inside is clear near you too; if none in reach is fully safe it takes the safest.
+  The shark then banks gently into that spot and merges with the lane's flow (an arrival against the
+  flow lands at an angle and lets the current straighten it, never hooking round).
 - **No UI in the playfield.** The beat lives in the world: on every kick the lanes swell and a ripple
   runs out from the eye, the shark's seams flash and its tail whips, creatures bob, and the camera
   breathes. A good move surges the shark forward with a burst of vapour (bigger for a perfect); a bad one
