@@ -139,7 +139,7 @@ vec3 laneTint(float dir, float k, float n, float var) {
     vec3 w1 = vec3(0.92, 0.66, 0.38), w2 = vec3(0.74, 0.47, 0.30), w3 = vec3(0.95, 0.84, 0.64);
     c = a < 0.5 ? mix(w1, w2, a * 2.0) : mix(w2, w3, a * 2.0 - 1.0);
   } else {
-    vec3 c1 = vec3(0.42, 0.62, 0.66), c2 = vec3(0.50, 0.58, 0.72), c3 = vec3(0.74, 0.84, 0.88);
+    vec3 c1 = vec3(0.47, 0.60, 0.63), c2 = vec3(0.53, 0.58, 0.67), c3 = vec3(0.77, 0.83, 0.86); // slate / teal-grey: cool, but of the planet
     c = a < 0.5 ? mix(c1, c2, a * 2.0) : mix(c2, c3, a * 2.0 - 1.0);
   }
   // same-direction neighbours: alternate a lighter and a deeper shade

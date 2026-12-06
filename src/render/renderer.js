@@ -54,6 +54,13 @@ const GradeShader = {
     }`,
 };
 
+/** keep a creature's contact shadow on the cloud deck whatever its height and scale */
+function groundShadow(m) {
+  if (!m.shadow) return;
+  const s = m.root.scale.y || 1;
+  m.shadow.position.y = (0.03 - m.root.position.y) / s;
+}
+
 export class Renderer {
   constructor(container) {
     this.container = container;
@@ -97,10 +104,8 @@ export class Renderer {
     this.lanes = new Map();       // storm id -> lane phase state
     this.models = new Map();      // creature id -> {model, ...}
     loadCreatureTextures(r.capabilities.getMaxAnisotropy());
-    this.player = buildShark(ACCENT.player, { size: 1.65, shadow: 0.55, tint: new THREE.Color(0.86, 0.86, 0.92) });
-    this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.32);
-    this.player.halo.scale.setScalar(2.0);
-    this.player.mats[0].userData.u.uGlowAmt.value = 0.9; // the player's cyan markings carry further
+    this.playerScale = 2.1; // the hero: clearly bigger on screen than a blowfish
+    this.player = buildShark(ACCENT.player, { size: this.playerScale, shadow: 0.62, tint: new THREE.Color(0.58, 0.6, 0.66) });
     this.scene.add(this.player.root);
 
     this.buildDots();
@@ -141,9 +146,8 @@ export class Renderer {
     for (const e of events) {
       switch (e.type) {
         case 'eat':
-          this.fx.burst(e.x, e.y, new THREE.Color(0.4, 2.2, 0.8), e.kind === 'shark' ? 90 : 45, 2.6, 0.5, 0.9);
-          this.fx.burst(e.x, e.y, new THREE.Color(1.6, 1.5, 1.2), 14, 1.4, 0.35, 0.5);
-          this.fx.wave(e.x, e.y, new THREE.Color(0.4, 1.8, 0.7), e.kind === 'shark' ? 3.5 : 2, 0.6);
+          // a quick green spray: brief, so it never hides the shark
+          this.fx.burst(e.x, e.y, new THREE.Color(0.3, 1.5, 0.55), e.kind === 'shark' ? 40 : 20, 2.6, 0.3, 0.45);
           this.fx.shake(e.kind === 'shark' ? 0.25 : 0.08);
           break;
         case 'rivalEat':
@@ -178,8 +182,9 @@ export class Renderer {
             const k = e.grade === 'perfect' ? 1 : 0.55;
             const p = sim.player;
             this.surge = k; this.seamFlash = k;
-            this.fx.burst(p.x, p.y, new THREE.Color(0.9 * k + 0.4, 1.3 * k + 0.4, 1.5 * k + 0.4), Math.round(14 + 30 * k), 2.4, 0.4, 0.55, 0.45);
-            this.fx.wave(p.x, p.y, new THREE.Color(0.35 * k, 0.9 * k, 1.1 * k), 1.6 + 1.2 * k, 0.35);
+            // a brief puff of vapour behind the tail: never on top of the model, no rings
+            const yaw = this.pEntry ? this.pEntry.yaw : 0, back = 1.0 * this.player.root.scale.y;
+            this.fx.burst(p.x - Math.cos(yaw) * back, p.y - Math.sin(yaw) * back, new THREE.Color(0.35 * k + 0.3, 0.55 * k + 0.35, 0.65 * k + 0.4), Math.round(8 + 14 * k), 1.6, 0.25, 0.3, 0.3);
           }
           break;
         case 'flounder': {
@@ -193,11 +198,10 @@ export class Renderer {
           break;
         }
         case 'launch':
-          this.fx.burst(sim.player.x, sim.player.y, new THREE.Color(0.6, 1.8, 2.2), 60, 3, 0.5, 0.8);
-          this.fx.wave(sim.player.x, sim.player.y, new THREE.Color(0.5, 1.5, 2.0), 4, 0.6);
+          this.fx.burst(sim.player.x, sim.player.y, new THREE.Color(0.4, 1.0, 1.2), 30, 3, 0.35, 0.5);
           break;
         case 'arrive':
-          this.fx.wave(sim.player.x, sim.player.y, new THREE.Color(0.5, 1.5, 2.0), 3, 0.7);
+          this.fx.burst(sim.player.x, sim.player.y, new THREE.Color(0.5, 0.55, 0.6), 30, 2.4, 0.3, 0.6);
           this.fx.shake(0.2);
           break;
         case 'wake': {
@@ -428,9 +432,11 @@ export class Renderer {
     if (!entry) {
       let model;
       if (c.kind === 'fish') model = buildBlowfish(ACCENT.food);
-      else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, tint: c.role === 'juv' ? new THREE.Color(0.9, 0.88, 0.82) : new THREE.Color(0.7, 0.62, 0.62) });
+      else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, tint: c.role === 'juv' ? new THREE.Color(0.66, 0.64, 0.6) : new THREE.Color(0.5, 0.44, 0.44) });
       this.scene.add(model.root);
-      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.root.scale.x * 1.25 };
+      // rival sharks scale with the player's model: predators are bigger than you, juveniles smaller
+      const k = model.kind === 'shark' ? this.playerScale * 0.76 : 1.25;
+      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.root.scale.x * k };
       this.models.set(c.id, entry);
     }
     const m = entry.model;
@@ -448,6 +454,7 @@ export class Renderer {
     m.root.position.set(c.x, 0.35, -c.y);
     m.root.rotation.y = entry.yaw;
     m.root.scale.setScalar(entry.base * this.visScale * (1 + 0.1 * Math.exp(-(beat - Math.floor(beat)) * 7)));
+    groundShadow(m);
 
     if (c.kind === 'fish') {
       let wake = 0;
@@ -513,14 +520,15 @@ export class Renderer {
     this.altScale = 1 + alt;
     const lunge = 0.6 * this.surge * this.visScale;
     m.root.position.set(p.x + Math.cos(e.yaw) * lunge, 0.45, -(p.y + Math.sin(e.yaw) * lunge));
-    m.root.scale.setScalar(1.65 * this.visScale * this.altScale);
-    m.root.scale.x *= 1 + 0.18 * this.surge;
+    m.root.scale.setScalar(this.playerScale * this.visScale * this.altScale);
+    m.root.scale.x *= 1 + 0.12 * this.surge;
+    groundShadow(m);
     m.root.rotation.y = e.yaw + thrash;
     const lean = p.glide ? (p.glide.toR > p.glide.fromR ? -1 : 1) * Math.sin(Math.PI * p.glide.t) : 0;
     this.animateShark(m, beat, lean * 0.8, p.mode === 'flounder' ? 2.2 : 1);
     const jumpGlow = p.mode === 'jump' || p.mode === 'flight' ? 1.3 : 1;
     // seams flash on every beat (the in-world metronome) and harder after a good move
-    m.glow.color.copy(ACCENT.player).multiplyScalar(jumpGlow * (0.75 + 1.1 * Math.exp(-frac * 7) + 1.6 * this.seamFlash));
+    m.glow.color.copy(ACCENT.player).multiplyScalar(jumpGlow * (0.55 + 0.75 * Math.exp(-frac * 7) + 0.9 * this.seamFlash));
     if (this.sputter > 0 && !dead) {
       this.sputter -= dt;
       if (Math.random() < 0.6) this.fx.burst(p.x, p.y, tmpC.setRGB(2.2, 0.8, 0.2), 3, 2.0, 0.14, 0.35, 0.5);
@@ -529,12 +537,14 @@ export class Renderer {
     // trail particles from the tail
     if (!dead && sim.player.mode !== 'dead') {
       const n = p.mode === 'flight' ? 3 : p.mode === 'jump' ? 2 : 1;
+      const sc = m.root.scale.y;
       for (let i = 0; i < n; i++) {
-        const back = 0.6;
-        const tx = p.x - Math.cos(e.yaw) * back + (Math.random() - 0.5) * 0.1;
-        const ty = p.y - Math.sin(e.yaw) * back + (Math.random() - 0.5) * 0.1;
+        // vapour wake from the tail tip, low over the clouds, trailing behind
+        const back = 0.95 * sc;
+        const tx = p.x - Math.cos(e.yaw) * back + (Math.random() - 0.5) * 0.12;
+        const ty = p.y - Math.sin(e.yaw) * back + (Math.random() - 0.5) * 0.12;
         const big = this.altScale || 1;
-        this.fx.emit(tx, ty, 0.42, 0, 0, 0.05, tmpC.setRGB(0.08, 0.4, 0.55).multiplyScalar(p.mode === 'jump' ? 2.2 : 1), 0.22 * big, p.mode === 'flight' || p.mode === 'jump' ? 1.4 : 0.7, 0.5);
+        this.fx.emit(tx, ty, 0.2, 0, 0, 0.02, tmpC.setRGB(0.1, 0.22, 0.26).multiplyScalar(p.mode === 'jump' ? 2.2 : 1), 0.16 * big, p.mode === 'flight' || p.mode === 'jump' ? 1.4 : 0.9, 0.5);
       }
     }
     // rival wakes
@@ -587,7 +597,7 @@ export class Renderer {
     let want;
     if (jv) want = [8, 128, 46, 0, 54];
     else if (flight) want = [18, 10, 30, 0, 58];
-    else want = [6.5 + 0.28 * R, 7 + 0.62 * R, 9 + 0.5 * R, 0.42, 56];
+    else want = [4.5 + 0.4 * R, 5 + 0.7 * R, 9 + 0.5 * R, 0.42, 56]; // a little closer in small storms
     let f = this.fwd;
     if (!f) f = this.fwd = { yaw: heading, back: want[0], hgt: want[1], ahead: want[2], lean: want[3], x: p.x, y: p.y };
     // the camera eases up into jump view and back down on cancel / landing
