@@ -61,8 +61,19 @@ export function sharkRel(c) {
   const k = Math.min(1, Math.max(0, (c.size - 1.3) / 0.45));
   return Math.min(CFG.predFit / CFG.playerFit, 1.06 + 0.09 * k);
 }
-export function radiusOf(c) {
-  if (c.kind === 'fish') return c.state === 'armed' ? CFG.fishArmedRadius : CFG.fishRestRadius;
+/** how far a slowfish has swollen towards waking (0 calm .. 1 about to arm) */
+export function swellOf(c, beat) {
+  if (c.kind !== 'fish') return 0;
+  if (c.state === 'armed') return 1;
+  if (!(c.wakeAt < Infinity) || beat === undefined) return 0;
+  return Math.max(0, Math.min(1, 1 - (c.wakeAt - beat) / CFG.wakeWarnBeats));
+}
+/** collision radius, matching the drawn size (a waking slowfish swells) */
+export function radiusOf(c, beat) {
+  if (c.kind === 'fish') {
+    if (c.state === 'armed') return CFG.fishArmedRadius;
+    return CFG.fishRestRadius + (CFG.fishSwellRadius - CFG.fishRestRadius) * swellOf(c, beat);
+  }
   return CFG.playerRadius * sharkRel(c); // matches the drawn shark
 }
 /** A storm's fixed current directions: the first draws of its materialisation rng. */
@@ -535,7 +546,7 @@ export class Sim {
     if (playerHittable) {
       for (const c of cs) {
         if (!c.alive) continue;
-        const rr = CFG.playerRadius + radiusOf(c);
+        const rr = CFG.playerRadius + radiusOf(c, this.beat);
         const dx = c.x - p.x, dy = c.y - p.y;
         if (dx * dx + dy * dy > rr * rr) continue;
         if (isFood(c)) {
@@ -604,7 +615,7 @@ export class Sim {
       if (this.skipCreep > 0) this.skipCreep--; // an off-beat 'slow' move: no creep while it lasts
       else this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
     }
-    // blowfish waking
+    // slowfish waking into blowfish
     for (const c of st.creatures) {
       if (c.kind !== 'fish' || !c.alive) continue;
       if (c.state === 'armed' && c.leaveAt !== undefined && k >= c.leaveAt) {
@@ -653,7 +664,7 @@ export class Sim {
       const rT = ringRadiusN(t);
       const dT = dirAt(storm, t, k);
       let score = o === 0 ? 0.15 : 0;
-      // food: nearest resting fish in ring t, measured along the closing direction
+      // food: nearest slowfish in ring t, measured along the closing direction
       let food = Infinity;
       for (const f of cs) {
         if (f.kind !== 'fish' || f.state !== 'rest' || !f.alive || f.ring !== t) continue;
@@ -669,7 +680,7 @@ export class Sim {
           score += Math.min(3, Math.abs(t - pRing)) * 0.8 * (1 - sep / 7) + 0.3 * (t === pRing ? -1 : 0);
         }
       }
-      // armed blowfish avoidance (imperfect)
+      // blowfish avoidance (imperfect)
       for (const f of cs) {
         if (f.kind !== 'fish' || f.state !== 'armed' || !f.alive || f.ring !== t) continue;
         const ahead = wrap((f.angle - s.angle) * dT) * rT; // rivals are always faster than fish

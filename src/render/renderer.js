@@ -8,7 +8,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CFG } from '../sim/config.js';
-import { dirAt, wrap, angDiff, sharkRel } from '../sim/sim.js';
+import { dirAt, wrap, angDiff, sharkRel, swellOf } from '../sim/sim.js';
 import { createClouds, MAXL, GRID } from './clouds.js';
 import { FX } from './fx.js';
 import { buildShark, buildBlowfish, loadCreatureTextures, ACCENT } from './models.js';
@@ -62,6 +62,17 @@ const QUALITY = [
 // lane fit: a shark model spans SHARK_SPAN units across its pectorals at scale 1;
 // CFG.playerFit / predFit say how much of a lane (1.25 units) a shark may fill
 const SHARK_SPAN = 0.84;
+// lowfish: a slim slowfish (body scale per axis) inflates to a fat blowfish (~6x the volume).
+// At FISH_BASE the blowfish body is ~0.36 units in radius and its spine tips ~0.52: inside the lane.
+const FISH_BASE = 1.0;
+const FISH_SLIM = [1.3, 0.56, 0.6];
+const FISH_FAT = [1.4, 1.36, 1.36];
+const FISH_TINT = {
+  rest: new THREE.Color(0.32, 1.35, 0.42),  // clearly green
+  amber: new THREE.Color(1.4, 1.0, 0.42),
+  red: new THREE.Color(1.45, 0.62, 0.5),
+  armed: new THREE.Color(1.12, 0.88, 0.8),
+};
 
 /** keep a creature's contact shadow on the cloud deck whatever its height and scale */
 function groundShadow(m) {
@@ -474,7 +485,7 @@ export class Renderer {
       else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, tint: c.role === 'juv' ? new THREE.Color(0.66, 0.64, 0.6) : new THREE.Color(0.5, 0.44, 0.44) });
       this.scene.add(model.root);
       // rival sharks scale with the player's model: predators are bigger than you, juveniles smaller
-      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.kind === 'shark' ? this.playerScale * sharkRel(c) : 1.25 };
+      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.kind === 'shark' ? this.playerScale * sharkRel(c) : FISH_BASE };
       this.models.set(c.id, entry);
     }
     const m = entry.model;
@@ -491,36 +502,48 @@ export class Renderer {
     entry.yaw = entry.yaw === null ? yaw : entry.yaw + angDiff(entry.yaw, yaw) * Math.min(1, dt * 10);
     m.root.position.set(c.x, 0.35, -c.y);
     m.root.rotation.y = entry.yaw;
-    // sharks never grow with the storm (they must stay inside their lane); fish may
-    m.root.scale.setScalar(entry.base * (c.kind === 'fish' ? this.visScale : 1) * (1 + (c.kind === 'fish' ? 0.1 : 0.03) * Math.exp(-(beat - Math.floor(beat)) * 7)));
+    // nothing grows with the storm: every creature stays inside its own lane
+    m.root.scale.setScalar(entry.base * (1 + (c.kind === 'fish' ? 0.06 : 0.03) * Math.exp(-(beat - Math.floor(beat)) * 7)));
     groundShadow(m);
 
     if (c.kind === 'fish') {
-      let wake = 0;
-      if (c.state === 'armed') wake = 1;
-      else if (c.wakeAt < Infinity) wake = Math.max(0, Math.min(1, 1 - (c.wakeAt - sim.beat) / CFG.wakeWarnBeats));
-      // colour: green -> amber -> red
+      // a slim green slowfish swells over its warning beats (gulping on each beat) while
+      // the green drains to amber then red, and bursts into a fat, spiky blowfish
+      const wake = swellOf(c, sim.beat);
+      const armed = c.state === 'armed';
       if (wake < 0.5) tmpC.copy(ACCENT.food).lerp(ACCENT.amber, wake * 2);
       else tmpC.copy(ACCENT.amber).lerp(ACCENT.threat, (wake - 0.5) * 2);
-      const armed = c.state === 'armed';
       const throb = armed ? 0.75 + 0.35 * Math.pow(Math.max(0, Math.cos(Math.PI * beat)), 8) : 1;
       m.glow.color.copy(tmpC).multiplyScalar(throb);
-      // hide crossfades from calm scutes to fissured armour; fissures glow like embers on the beat
       const u = m.skin.userData.u;
-      u.uArmed.value = armed ? 1 : wake * 0.7;
-      u.uGlowAmt.value = armed ? 0.25 + 0.45 * Math.exp(-(beat - Math.floor(beat)) * 5) : 0.5 - 0.2 * wake;
-      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.22 : 0.2);
-      const breathe = 1 + 0.06 * Math.sin(beat * Math.PI + entry.seed);
-      const inflate = armed ? 1.45 : 1 + wake * 0.3;
-      m.body.scale.set(inflate * breathe, (armed ? 1.4 : 0.62 + wake * 0.5) * breathe, (armed ? 1.4 : 0.85 + wake * 0.35) * breathe);
-      const sp = armed ? 1 : wake * 0.6;
+      u.uArmed.value = armed ? 1 : wake * 0.6;
+      u.uGlowAmt.value = armed ? 0.25 + 0.45 * Math.exp(-(beat - Math.floor(beat)) * 5) : 0.85 - 0.3 * wake;
+      if (armed) u.uTint.value.copy(FISH_TINT.armed);
+      else if (wake < 0.5) u.uTint.value.copy(FISH_TINT.rest).lerp(FISH_TINT.amber, wake * 2);
+      else u.uTint.value.copy(FISH_TINT.amber).lerp(FISH_TINT.red, (wake - 0.5) * 2);
+      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.22 : 0.12);
+      // inflation k: 0 slim .. 1 fully blown, on a spring so arming overshoots into a pop
+      const fr = beat - Math.floor(beat);
+      const want = armed ? 1 : 0.62 * wake * wake * (3 - 2 * wake) + 0.07 * wake * Math.exp(-fr * 6);
+      if (entry.k === undefined) { entry.k = want; entry.kv = 0; }
+      const h = Math.min(dt, 0.05);
+      entry.kv = (entry.kv + (want - entry.k) * 160 * h) * Math.exp(-h * 11);
+      entry.k += entry.kv * h;
+      const k = entry.k;
+      const breathe = 1 + 0.04 * Math.sin(beat * Math.PI + entry.seed);
+      m.body.scale.set(
+        (FISH_SLIM[0] + (FISH_FAT[0] - FISH_SLIM[0]) * k) * breathe,
+        (FISH_SLIM[1] + (FISH_FAT[1] - FISH_SLIM[1]) * k) * breathe,
+        (FISH_SLIM[2] + (FISH_FAT[2] - FISH_SLIM[2]) * k) * breathe);
+      const sp = armed ? 1 : Math.max(0, wake - 0.5) * 1.2;
       m.spikes.visible = sp > 0.02;
       m.spikes.scale.setScalar(Math.max(0.01, sp));
       m.spikes.rotation.y += dt * (armed ? 0.6 : 0);
       const twitch = wake > 0 && !armed ? Math.sin(this.time * 40 + entry.seed) * 0.15 * wake : 0;
-      m.body.rotation.set(twitch, twitch * 0.5, Math.sin(this.time * 1.3 + entry.seed) * 0.1);
+      // a slowfish dozes: slow roll and a lazy tail; a blowfish is all business
+      m.body.rotation.set(twitch + (armed ? 0 : Math.sin(this.time * 0.9 + entry.seed) * 0.18 * (1 - wake)), twitch * 0.5, Math.sin(this.time * 1.3 + entry.seed) * 0.1);
       m.root.position.y = 0.32 + Math.sin(this.time * 1.7 + entry.seed) * 0.05;
-      m.tail.rotation.y = Math.sin(this.time * (armed ? 9 : 3) + entry.seed) * 0.5;
+      m.tail.rotation.y = Math.sin(this.time * (armed ? 9 : 2 + 6 * wake) + entry.seed) * 0.5;
     } else {
       this.animateShark(m, beat, c.intent ? c.intent : 0, 1);
       const flash = c.intent ? 1.3 : 1;

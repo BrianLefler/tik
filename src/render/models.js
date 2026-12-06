@@ -51,7 +51,7 @@ function tex(k) {
  * Painted-hide material: a matte MeshStandardMaterial whose albedo comes from
  * the painted textures (with a flat fallback), plus glowing seams (the dark
  * grooves of the paint pick up the gameplay colour), a soft warm rim light so
- * the creature lifts off the deck, and for blowfish a rest -> armed crossfade.
+ * the creature lifts off the deck, and for lowfish a slowfish -> blowfish crossfade.
  */
 function hideMaterial(kind, { tint = new THREE.Color(1, 1, 1), fallback = new THREE.Color(0.62, 0.44, 0.32), repeat = [1, 1], glowCol, glowAmt = 0.6, line = 0 } = {}) {
   const m = new THREE.MeshStandardMaterial({
@@ -89,7 +89,10 @@ float hideGroove;`)
 {
   vec2 tuv = vUv * uRepeat;
   vec3 c = texture2D(tA, tuv).rgb;
-  ${kind === 'fish' ? 'c = mix(c * 0.85, texture2D(tB, tuv).rgb, uArmed);' : ''}
+  ${kind === 'fish' ? `
+  // a slowfish's hide is washed towards grey so the green tint reads; a blowfish keeps its fissured paint
+  vec3 restC = mix(c, vec3(dot(c, vec3(0.3, 0.55, 0.15))), 0.8) * 1.7;
+  c = mix(restC, texture2D(tB, tuv).rgb, uArmed);` : ''}
   ${kind === 'shark' ? `
   // pale ribbed belly blended in by the surface's facing
   vec3 bel = texture2D(tB, vec2(tuv.x * 1.3, tuv.y * 2.0)).rgb;
@@ -111,6 +114,17 @@ float hideGroove;`)
   float flank = min(min(abs(vy), abs(vy - 0.5)), abs(vy - 1.0));
   float gills = smoothstep(0.12, 0.02, abs(fract(vUv.x * 70.0) - 0.5) - 0.36) * step(0.19, vUv.x) * step(vUv.x, 0.262) * smoothstep(0.09, 0.05, flank);
   g = g * 0.12 + uLine * (ridge * 0.9 + gills * 0.12);` : ''}
+  ${kind === 'fish' ? `
+  // slowfish markings: rows of bioluminescent spots along the body; they drain away as it
+  // arms, when the glowing fissures take over (v runs nose -> tail, u around the body)
+  // u: 0 = back, 0.25 / 0.75 = flanks, 0.5 = belly. Two rows of spots down each flank, a dorsal line.
+  float du = min(min(abs(vUv.x - 0.18), abs(vUv.x - 0.32)), min(abs(vUv.x - 0.68), abs(vUv.x - 0.82)));
+  float rowsOff = step(0.5, fract(vUv.x * 2.0 + 0.32)) * 0.5; // stagger the upper and lower rows
+  float sv2 = fract(vUv.y * 8.0 + rowsOff) - 0.5;
+  float spot = smoothstep(0.03, 0.015, length(vec2(du, sv2 * 0.11))) * step(0.14, vUv.y) * step(vUv.y, 0.86);
+  float dors = smoothstep(0.022, 0.008, min(vUv.x, 1.0 - vUv.x)) * step(0.2, vUv.y) * step(vUv.y, 0.8);
+  spot = max(spot, dors * 0.8);
+  g = max(g * 0.5, spot * (1.0 - uArmed) * 1.6);` : ''}
   ${kind === 'spine' ? 'g = smoothstep(0.35, 0.95, vUv.y);' : ''}
   ${kind === 'fin' ? 'g = uLine * smoothstep(0.9, 0.99, vUv.y) * 0.45; // marked fin edges' : ''}
   totalEmissiveRadiance += uGlowCol * g * uGlowAmt;
@@ -311,7 +325,7 @@ export function buildShark(accent, { size = 1, tint, shadow = 0.55 } = {}) {
   return { root, body, tail, tail2, glow, halo, shadow: sh, seams: [], kind: 'shark', mats: [hull, finMat] };
 }
 
-// ---------------------------------------------------------------- blowfish
+// ---------------------------------------------------------------- lowfish (slowfish / blowfish)
 const fishBodyGeo = () => cached('fishBody', () => {
   const g = new THREE.SphereGeometry(0.26, 40, 28);
   g.rotateZ(-Math.PI / 2); // poles along X so the seam/poles sit at mouth and tail

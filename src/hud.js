@@ -53,7 +53,7 @@ export class HUD {
         case 'jumpEnter': this.tut.jumpHint = true; break;
         case 'launch': this.tut.jumped = true; break;
         case 'death': {
-          const t = { blowfish: ['BLOWN UP', 'An armed blowfish. Red means death.'], predator: ['DEVOURED', 'A bigger shark. Red means death.'], starved: ['STARVED', 'Keep eating — the meter drains slowly.'] }[e.cause] || ['LOST', ''];
+          const t = { blowfish: ['BLOWN UP', 'A blowfish. Red means death.'], predator: ['DEVOURED', 'A bigger shark. Red means death.'], starved: ['STARVED', 'Keep eating — the meter drains slowly.'] }[e.cause] || ['LOST', ''];
           this.el.deadTitle.textContent = t[0];
           this.el.deadSub.textContent = t[1] + ' Back to the first storm…';
           this.el.dead.classList.remove('hidden');
@@ -109,7 +109,7 @@ export class HUD {
     else if (inFirst) {
       const n = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest').length;
       if (!t.moved) hint = sides ? '<b>Tap a side on the beat</b> to switch to the stream on that side' : `${this.up} / ${this.down} <b>on the beat</b> to switch streams`;
-      else if (!t.ate) hint = 'Eat <span class="g">green</span>. Avoid <span class="r">red</span>.';
+      else if (!t.ate) hint = 'Eat green <span class="g">slowfish</span>. Avoid red <span class="r">blowfish</span>.';
       else if (n > 0 && sim.beat - t.startBeat < 70) hint = sim.offbeatMode === 'flounder'
         ? 'Off-beat = flounder &amp; slowdown. Waiting is safe.'
         : 'Off-beat = a slow, heavy move and no combo. Waiting is safe.';

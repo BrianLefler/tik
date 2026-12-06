@@ -153,7 +153,7 @@ export class Bot {
         const dx = pr.xs[k] - x, dy = pr.ys[k] - y;
         const d2 = dx * dx + dy * dy;
         const threat = pr.c.kind === 'fish' ? k >= pr.wakeStep : pr.c.role === 'pred';
-        const rr = CFG.playerRadius + pr.rad + (threat ? 0.22 : -0.05);
+        const rr = CFG.playerRadius + (threat && pr.c.kind === 'fish' ? CFG.fishArmedRadius : pr.rad) + (threat ? 0.15 : -0.05);
         if (d2 < rr * rr) {
           if (threat) return -1000 + k;
           eaten.add(pr);

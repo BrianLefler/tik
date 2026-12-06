@@ -45,15 +45,22 @@ control, and a change is only clean **on the beat**.
   - **Flounder**: the classic punishment. You thrash for two beats, end up back where you started,
     and the tempo (and with it the whole world) drops by about 25%, with a tape-sag in the music.
   Waiting is always safe.
-- **Green** glow is food: sleeping blowfish, and rival sharks smaller than you. **Red** is lethal:
-  armed blowfish, and rival sharks bigger than you. Sleeping blowfish wake and arm themselves if you
-  wait too long. Their glow turns from green to amber to red as a warning.
+- The little fish are **lowfish**, in two states. A **slowfish** (resting) is slim, deflated, sleepy
+  and green: a green-tinted hide with rows of glowing green spots. It is food. A **blowfish** (armed)
+  is the same fish inflated to about six times the volume: fat, spiky, its hide cracked into ember-red
+  fissures. It is lethal. Slowfish wake and become blowfish if you wait too long: over the last six
+  beats they swell in gulps on the beat while the green drains to amber, then red, and then they burst
+  into a blowfish. The collision size follows what you see (small slowfish, big blowfish).
+- **Green** is food: slowfish, and rival sharks smaller than you. **Red** is lethal: blowfish, and
+  rival sharks bigger than you.
 - The creatures wear painted hides (`assets/creatures/`, provenance in `prompts.json`), and the
-  gameplay colour lives in them: food glows green along its seams, armed blowfish crack open into
+  gameplay colour lives in them: slowfish carry glowing green spots, blowfish crack open into
   ember-red fissures that pulse on the beat, and your shark carries restrained cyan-white markings
   (a stripe down the back, fin edges, eyes). Sharks are drawn darker than the lanes, with broad
   wing-like pectorals, a tall dorsal, a big crescent tail and a contact shadow, so they read from above
-  and behind. Rivals share your hide with green or red markings; size tells juvenile from predator.
+  and behind. Every shark, fins included, fits inside its own lane: yours fills about 85% of it and
+  the biggest predator about 96%, whatever the storm size or camera. Rivals share your hide with green
+  or red markings; size tells juvenile from predator.
 - Fill the **satiety** meter to win. It drains slowly, and if it empties you starve.
 - Dying sends you back to the first storm with the same map.
 - **Leaping:** from the outermost stream, move outward on the beat to enter jump view: you circle the
@@ -66,8 +73,8 @@ control, and a change is only clean **on the beat**.
   runs out from the eye, the shark's seams flash and its tail whips, creatures bob, and the camera
   breathes. A good move surges the shark forward with a burst of vapour (bigger for a perfect); a bad one
   sputters sparks and the whole world sags in speed and colour. Hints sit small at the bottom-left edge.
-- Blowfish drift slowly, sleeping or armed. Sleeping ones you leave too long arm themselves, then
-  sink out of the storm a little later (you lose the meal). Armed ones form gates and walls with gaps. Every storm has one
+- Lowfish drift slowly. Slowfish you leave too long wake into blowfish, which sink out of the storm a
+  little later (you lose the meal). Armed ones form gates and walls with gaps. Every storm has one
   lane that never arms, and arriving creatures are shoved away from your landing point.
 - The tempo creeps up the longer you play cleanly.
 
@@ -121,7 +128,7 @@ scale step down (phones start one step down), and step back up when there is hea
   above the shark, looking along its travel toward the horizon and leaning toward the storm's eye; in jump
   view it climbs to a high, map-like vantage, heading-up, so you can survey every storm ahead. `orbit`
   turns a top-down camera so outward is always up the screen. `fixed` keeps north up.
-- `?speed=X` sets the game speed: a movement multiplier for everything (you, rivals, blowfish, flights),
+- `?speed=X` sets the game speed: a movement multiplier for everything (you, rivals, lowfish, flights),
   from 0.5 to 4 in steps of 0.25. Default 2. It never changes the tempo.
 - `?prep=X` sets an extra movement multiplier that applies only in jump view, from 1 to 3. Default 1.
 - `?offbeat=slow|flounder` sets what an off-beat move does (see above). Default `slow`.
@@ -143,12 +150,12 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 
 - rhythm judgement and tempo; both off-beat modes: slow moves (two-beat glide, input lock, combo reset,
   no tempo creep, slow drift into jump view, two-beat launch wind-up, slow cancel) and floundering
-- eating, waking blowfish (and woken blowfish sinking away), fixed current directions
+- eating, slowfish waking into blowfish (and blowfish sinking away), fixed current directions
 - death and restart, and starvation
 - jump view, cancelling and launching. Every launch must land in another storm (straight line, or the
   fallback bend), and the tempo stays put.
 - the speed sliders: angular speed scales linearly, and there is no tunnelling at 4×
-- blowfish speed, the never-armed safe lane and safe arrivals
+- lowfish speed, collision radii that follow the drawn size, the never-armed safe lane and safe arrivals
 - juvenile chases and predator evasion
 - the soundtrack data (`test/songs.test.js`): every song is complete and in key, the form has its five
   sections, every reachable tempo has at least two songs, and song choice avoids repeats
@@ -165,7 +172,7 @@ src/songs.js               the songs as data, song form, harmony and tempo-based
 src/hud.js                 DOM HUD, popups, tutorial hints, overlays
 src/render/renderer.js     scene, camera, post-processing (bloom, grade, vignette)
 src/render/clouds.js       gas-giant cloud shader with the storm lanes, plus sky dome (reduced resolution)
-src/render/models.js       shark and blowfish meshes and painted-hide materials
+src/render/models.js       shark and lowfish meshes and painted-hide materials
 assets/creatures/          hide textures (loaded in the background; flat fallback colour until then)
 src/render/fx.js           particles, shockwaves, screen shake
 src/sim/config.js          all gameplay tuning numbers

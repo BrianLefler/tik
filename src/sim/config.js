@@ -27,10 +27,11 @@ export const CFG = {
   defaultSpeedScale: 2,
   defaultPrepScale: 1,
 
-  // blowfish
+  // lowfish: slowfish (resting, food) and blowfish (armed, lethal)
   fishSpeed: 0.09,           // resting and armed alike: a slow drifting maze
-  fishRestRadius: 0.32,
-  fishArmedRadius: 0.45,
+  fishRestRadius: 0.24,      // a slowfish: slim, deflated
+  fishSwellRadius: 0.34,     // a slowfish about to wake has swollen to this
+  fishArmedRadius: 0.45,     // a blowfish: fat (body 0.36), spiky (spine tips 0.52), inside its lane
   wakeWarnBeats: 6,
   armedBeats: 24,            // a woken blowfish sinks away 24-35 beats after arming (gate fish stay)
 
