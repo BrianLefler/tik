@@ -37,7 +37,8 @@ export const CFG = {
   // rival sharks
   juvSpeed: 1.15,
   predSpeed: 0.75,
-  sharkRadius: 0.38,         // scaled by size
+  playerFit: 1.05,           // drawn shark span (fins included) in world units: lane is 1.25
+  predFit: 1.2,              // the widest predator span, still inside its lane
 
   // hunger
   hungerStart: 0.2,

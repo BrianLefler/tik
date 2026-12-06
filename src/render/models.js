@@ -200,7 +200,8 @@ function finGeo(key, outline, thick = 0.02) {
 }
 // big, readable silhouettes: wing-like pectorals, a tall dorsal and a sweeping crescent tail
 const DORSAL = [[0.17, 0], [0.07, 0.16], [-0.05, 0.34], [-0.12, 0.35], [-0.12, 0.2], [-0.18, 0]];
-const PECT = [[0.13, 0], [0.04, 0.16], [-0.12, 0.38], [-0.23, 0.47], [-0.26, 0.42], [-0.17, 0.2], [-0.12, 0]];
+// pectorals: short span, strongly swept back, so the whole shark fits inside its own lane
+const PECT = [[0.12, 0], [0.03, 0.1], [-0.11, 0.23], [-0.24, 0.3], [-0.26, 0.26], [-0.16, 0.11], [-0.11, 0]];
 const CAUDAL_UP = [[0.05, 0], [-0.07, 0.14], [-0.3, 0.42], [-0.37, 0.44], [-0.27, 0.15], [-0.17, 0]];
 const CAUDAL_DN = [[0.05, 0], [-0.07, 0.1], [-0.24, 0.27], [-0.29, 0.25], [-0.19, 0.06], [-0.13, 0]];
 const SMALL = [[0.05, 0], [-0.02, 0.07], [-0.08, 0.08], [-0.07, 0]];
@@ -278,7 +279,7 @@ export function buildShark(accent, { size = 1, tint, shadow = 0.55 } = {}) {
   // pectorals spread like wings, drooping slightly: the shape you read from above and behind
   for (const sgn of [1, -1]) {
     const pf = new THREE.Mesh(finGeo('pect', PECT, 0.032), finMat);
-    pf.position.set(0.16, -0.06, 0.12 * sgn);
+    pf.position.set(0.14, -0.06, 0.11 * sgn);
     pf.rotation.x = sgn * (Math.PI / 2 + 0.22); // span along +-z, drooping ~12 degrees
     body.add(pf);
   }

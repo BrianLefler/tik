@@ -8,7 +8,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CFG } from '../sim/config.js';
-import { dirAt, wrap, angDiff } from '../sim/sim.js';
+import { dirAt, wrap, angDiff, sharkRel } from '../sim/sim.js';
 import { createClouds, MAXL, GRID } from './clouds.js';
 import { FX } from './fx.js';
 import { buildShark, buildBlowfish, loadCreatureTextures, ACCENT } from './models.js';
@@ -58,6 +58,10 @@ const GradeShader = {
 const QUALITY = [
   { pr: 2, cloud: 0.7 }, { pr: 1.5, cloud: 0.6 }, { pr: 1.25, cloud: 0.5 }, { pr: 1, cloud: 0.42 }, { pr: 0.85, cloud: 0.34 },
 ];
+
+// lane fit: a shark model spans SHARK_SPAN units across its pectorals at scale 1;
+// CFG.playerFit / predFit say how much of a lane (1.25 units) a shark may fill
+const SHARK_SPAN = 0.84;
 
 /** keep a creature's contact shadow on the cloud deck whatever its height and scale */
 function groundShadow(m) {
@@ -112,7 +116,8 @@ export class Renderer {
     this.lanes = new Map();       // storm id -> lane phase state
     this.models = new Map();      // creature id -> {model, ...}
     loadCreatureTextures(r.capabilities.getMaxAnisotropy());
-    this.playerScale = 2.1; // the hero: clearly bigger on screen than a blowfish
+    // the whole shark, fins included, fits its own lane (1.25 units) with a little margin
+    this.playerScale = CFG.playerFit / SHARK_SPAN;
     this.player = buildShark(ACCENT.player, { size: this.playerScale, shadow: 0.62, tint: new THREE.Color(0.58, 0.6, 0.66) });
     this.scene.add(this.player.root);
 
@@ -469,8 +474,7 @@ export class Renderer {
       else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, tint: c.role === 'juv' ? new THREE.Color(0.66, 0.64, 0.6) : new THREE.Color(0.5, 0.44, 0.44) });
       this.scene.add(model.root);
       // rival sharks scale with the player's model: predators are bigger than you, juveniles smaller
-      const k = model.kind === 'shark' ? this.playerScale * 0.76 : 1.25;
-      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.root.scale.x * k };
+      entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.kind === 'shark' ? this.playerScale * sharkRel(c) : 1.25 };
       this.models.set(c.id, entry);
     }
     const m = entry.model;
@@ -487,7 +491,8 @@ export class Renderer {
     entry.yaw = entry.yaw === null ? yaw : entry.yaw + angDiff(entry.yaw, yaw) * Math.min(1, dt * 10);
     m.root.position.set(c.x, 0.35, -c.y);
     m.root.rotation.y = entry.yaw;
-    m.root.scale.setScalar(entry.base * this.visScale * (1 + 0.1 * Math.exp(-(beat - Math.floor(beat)) * 7)));
+    // sharks never grow with the storm (they must stay inside their lane); fish may
+    m.root.scale.setScalar(entry.base * (c.kind === 'fish' ? this.visScale : 1) * (1 + (c.kind === 'fish' ? 0.1 : 0.03) * Math.exp(-(beat - Math.floor(beat)) * 7)));
     groundShadow(m);
 
     if (c.kind === 'fish') {
@@ -557,7 +562,7 @@ export class Renderer {
     this.altScale = 1 + alt;
     const lunge = 0.6 * this.surge * this.visScale;
     m.root.position.set(p.x + Math.cos(e.yaw) * lunge, 0.45, -(p.y + Math.sin(e.yaw) * lunge));
-    m.root.scale.setScalar(this.playerScale * this.visScale * this.altScale);
+    m.root.scale.setScalar(this.playerScale * this.altScale);
     m.root.scale.x *= 1 + 0.12 * this.surge;
     groundShadow(m);
     m.root.rotation.y = e.yaw + thrash;

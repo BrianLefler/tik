@@ -52,9 +52,18 @@ export function speedOf(c) {
   if (c.kind === 'fish') return CFG.fishSpeed;
   return c.speed;
 }
+/**
+ * A rival shark's drawn size relative to the player. Every shark must fit inside
+ * its own lane: the player fills ~84% of a lane's width, a big predator ~96%.
+ */
+export function sharkRel(c) {
+  if (c.role !== 'pred') return Math.min(1, c.size * 1.15);
+  const k = Math.min(1, Math.max(0, (c.size - 1.3) / 0.45));
+  return Math.min(CFG.predFit / CFG.playerFit, 1.06 + 0.09 * k);
+}
 export function radiusOf(c) {
   if (c.kind === 'fish') return c.state === 'armed' ? CFG.fishArmedRadius : CFG.fishRestRadius;
-  return CFG.sharkRadius * c.size;
+  return CFG.playerRadius * sharkRel(c); // matches the drawn shark
 }
 /** A storm's fixed current directions: the first draws of its materialisation rng. */
 function drawDirs(rng, storm) {
