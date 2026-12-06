@@ -78,7 +78,7 @@ export function haloTexture() {
 function haloMesh(color, size) {
   const geo = cached('haloGeo', () => { const g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2); return g; });
   const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-    map: haloTexture(), color: color.clone().multiplyScalar(0.35), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+    map: haloTexture(), color: color.clone().multiplyScalar(0.35), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false,
   }));
   m.scale.setScalar(size);
   m.position.y = -0.2;

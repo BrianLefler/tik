@@ -7,9 +7,10 @@
 import * as THREE from 'three';
 import { CFG } from '../sim/config.js';
 
-export const MAX_STORMS = 24;
-export const MAXL = 12; // lanes + launch orbit (phases) / lane boundaries, packed 4 per vec4
-const FLOW_STORMS = 6; // nearest storms that swirl the deck
+export const MAXL = 12;  // lanes + launch orbit (phases) / lane boundaries, packed 4 per texel
+export const GRID = 28;  // storm-data window: GRID x GRID world cells around the camera
+const TPC = 8;           // texels per cell: A, B, 3x lane phases, 3x boundary phases
+const FLOW_STORMS = 6;   // nearest storms that swirl the deck
 
 const vert = /* glsl */ `
 varying vec2 vW;
@@ -25,14 +26,18 @@ precision highp float;
 varying vec2 vW;
 uniform float uTime;        // deck flow time
 uniform float uPulse;       // beat pulse 0..1
-uniform vec2 uEye;          // camera ground position (sim coords) for haze
+uniform float uBeatFrac;    // position inside the beat 0..1
+uniform vec3 uCam;          // camera position in sim coords (x, y, height) for haze
 uniform float uFadeNear, uFadeFar;
 uniform vec3 uHaze;
-uniform int uCount;
-uniform vec4 uStormA[${MAX_STORMS}];   // cx, cy, outerR, spin
-uniform vec4 uStormB[${MAX_STORMS}];   // palette variation, active(0/1), n, dirMask (bit k = lane k flows CCW)
-uniform vec4 uPhase[${MAX_STORMS * 3}];  // lane rotation phases (index n = launch orbit)
-uniform vec4 uBPhase[${MAX_STORMS * 3}]; // billow phases for boundary k (between lanes k-1 and k)
+uniform int uCount;                    // flow storms
+uniform vec4 uFlow[${FLOW_STORMS}];    // cx, cy, outerR, spin of the nearest storms (deck swirl)
+// Storm data for every cell in a GRID x GRID window (no capacity limit, no pop-in):
+// per cell TPC texels: A = (cx, cy, outerR or -1, spin), B = (palette, active, n, dirMask),
+// then lane phases (index n = launch orbit) and boundary (billow) phases, 4 per texel.
+uniform highp sampler2D uStorms;
+uniform vec2 uOrigin;                  // world cell index of texel column/row 0
+uniform float uCell;
 uniform float uHi;                     // active storm: player's lane (-1 none)
 uniform float uOrbit;                  // active storm: launch-orbit emphasis 0..1
 uniform float uSag;                    // flounder: world sags in colour
@@ -81,7 +86,7 @@ vec2 flow(vec2 p, float t) {
   vec2 q = p;
   for (int i = 0; i < ${FLOW_STORMS}; i++) {
     if (i >= uCount) break;
-    vec4 s = uStormA[i];
+    vec4 s = uFlow[i];
     vec2 d = q - s.xy;
     float r = length(d);
     float R = s.z * 1.6 + 4.0;
@@ -118,8 +123,9 @@ vec3 deck(vec2 q, vec2 p) {
 }
 
 float pick(vec4 v, int c) { return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
-float lanePhase(int i, int k) { return pick(uPhase[i * 3 + k / 4], k - (k / 4) * 4); }
-float bndPhase(int i, int k) { return pick(uBPhase[i * 3 + k / 4], k - (k / 4) * 4); }
+ivec2 gCell;
+float lanePhase(int i, int k) { return pick(texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 2 + k / 4, gCell.y), 0), k - (k / 4) * 4); }
+float bndPhase(int i, int k) { return pick(texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 5 + k / 4, gCell.y), 0), k - (k / 4) * 4); }
 float laneDir(float mask, float k) { return mod(floor(mask / exp2(k) + 0.001), 2.0) > 0.5 ? 1.0 : -1.0; }
 float h11(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
 
@@ -170,10 +176,14 @@ void main() {
   float belt = smoothstep(0.25, 0.85, 0.5 + 0.5 * sin(p.y * 0.012 + fbm4(p * 0.004) * 3.0));
   col = mix(col, col * vec3(0.78, 0.92, 1.08) + vec3(0.0, 0.015, 0.04), belt * 0.4);
 
-  for (int i = 0; i < ${MAX_STORMS}; i++) {
-    if (i >= uCount) break;
-    vec4 s = uStormA[i];
-    vec4 sb = uStormB[i];
+  ivec2 c0 = ivec2(floor(p / uCell + 0.5) - uOrigin);
+  for (int ci9 = 0; ci9 < 9; ci9++) {
+    int i = 0;
+    gCell = c0 + ivec2(ci9 % 3 - 1, ci9 / 3 - 1);
+    if (gCell.x < 0 || gCell.y < 0 || gCell.x >= ${GRID} || gCell.y >= ${GRID}) continue;
+    vec4 s = texelFetch(uStorms, ivec2(gCell.x * ${TPC}, gCell.y), 0);
+    if (s.z <= 0.0) continue;
+    vec4 sb = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 1, gCell.y), 0);
     vec2 d = p - s.xy;
     float r = length(d);
     float rO = s.z + uGap;               // launch orbit radius
@@ -234,7 +244,7 @@ void main() {
       float ew = 0.16 + edge * 0.3;
       float w = smoothstep(-ew, ew, qv.y + wisp);     // 0 = lower lane, 1 = upper lane
       vec3 cLo, cHi;
-      float pulseK = uPulse * (isAct > 0.5 ? 0.3 : 0.1);
+      float pulseK = uPulse * (isAct > 0.5 ? 0.5 : 0.18);
       if (lo >= 0.0) {
         cLo = laneCloud(laneTint(dLo, loC, n, sb.x), angW, rW, lanePhase(i, int(loC)), loC, sb.x * 3.0);
         if (isAct > 0.5 && abs(loC - uHi) < 0.5) cLo = mix(vec3(dot(cLo, vec3(0.3, 0.55, 0.15))), cLo, 1.3) * 1.2;
@@ -255,6 +265,11 @@ void main() {
       vec3 lane = mix(cLo, cHi, w);
       // co-flowing neighbours: a soft feathered trough of thinner cloud between them
       if (edge < 0.5 && abs(shear) < 0.5) lane *= 1.0 - 0.22 * exp(-pow((qv.y + wisp * 0.6) / 0.22, 2.0));
+      // kick ripple: on every beat a bright swell runs out from the eye through the lanes
+      if (isAct > 0.5) {
+        float rw = uR0 * 0.6 + uBeatFrac * (s.z + 4.0) * 1.1;
+        lane *= 1.0 + 0.32 * (1.0 - uBeatFrac) * exp(-pow((rW - rw) / 0.9, 2.0));
+      }
       float inL = smoothstep(-1.1, -0.6, flw);
       col = mix(col, lane, inL);
     }
@@ -276,10 +291,11 @@ void main() {
   }
 
   // atmospheric haze with distance from the camera
-  float dist = length(p - uEye);
+  float dist = length(vec3(p - uCam.xy, uCam.z));
+  col *= 1.0 + 0.07 * uPulse;                    // the whole deck breathes with the kick
   float lum = dot(col, vec3(0.3, 0.55, 0.15));
   col = mix(col, vec3(lum) * vec3(0.8, 0.82, 0.9), uSag * 0.55) * (1.0 - 0.25 * uSag);
-  col = mix(col, uHaze, smoothstep(uFadeNear, uFadeFar, dist));
+  col = mix(col, uHaze, smoothstep(uFadeNear, uFadeFar, dist)); // same curve as THREE.Fog
   gl_FragColor = vec4(toLin(max(col, vec3(0.0))) * 0.74, 1.0);
 }
 `;
@@ -302,15 +318,16 @@ export function createClouds() {
   const uniforms = {
     uTime: { value: 0 },
     uPulse: { value: 0 },
-    uEye: { value: new THREE.Vector2() },
+    uBeatFrac: { value: 0 },
+    uCam: { value: new THREE.Vector3() },
     uFadeNear: { value: 60 },
     uFadeFar: { value: 200 },
     uHaze: { value: new THREE.Color(0.62, 0.45, 0.36) },
     uCount: { value: 0 },
-    uStormA: { value: Array.from({ length: MAX_STORMS }, () => new THREE.Vector4()) },
-    uStormB: { value: Array.from({ length: MAX_STORMS }, () => new THREE.Vector4()) },
-    uPhase: { value: Array.from({ length: MAX_STORMS * 3 }, () => new THREE.Vector4()) },
-    uBPhase: { value: Array.from({ length: MAX_STORMS * 3 }, () => new THREE.Vector4()) },
+    uFlow: { value: Array.from({ length: FLOW_STORMS }, () => new THREE.Vector4()) },
+    uStorms: { value: null },
+    uOrigin: { value: new THREE.Vector2() },
+    uCell: { value: CFG.cell },
     uHi: { value: -1 },
     uOrbit: { value: 0 },
     uSag: { value: 0 },
@@ -336,29 +353,44 @@ export function createClouds() {
   scene.add(sky);
   scene.add(mesh);
 
-  const pack = (arr, i, src) => {
-    for (let q = 0; q < 3; q++) arr[i * 3 + q].set(src[q * 4] || 0, src[q * 4 + 1] || 0, src[q * 4 + 2] || 0, src[q * 4 + 3] || 0);
-  };
-  /** storms: [{cx, cy, outerR, spin, hue, active, n, dirMask, phases[], bphases[]}] (nearest first) */
-  function update({ time, pulse, eyeX, eyeY, camPos, size, fadeNear, fadeFar, storms, hi, orbit, sag }) {
+  const data = new Float32Array(GRID * TPC * GRID * 4);
+  const tex = new THREE.DataTexture(data, GRID * TPC, GRID, THREE.RGBAFormat, THREE.FloatType);
+  tex.minFilter = tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  uniforms.uStorms.value = tex;
+
+  /**
+   * cells(i, j) -> storm | null; laneState(storm) -> {phase[], bphase[], mask};
+   * flow: nearest storms for the deck swirl.
+   */
+  function update({ time, pulse, beatFrac, camPos, size, fadeNear, fadeFar, originI, originJ, cellAt, laneState, activeId, flow, hi, orbit, sag }) {
     uniforms.uTime.value = time;
     uniforms.uPulse.value = pulse;
-    uniforms.uEye.value.set(eyeX, eyeY);
+    uniforms.uBeatFrac.value = beatFrac || 0;
+    uniforms.uCam.value.set(camPos.x, -camPos.z, camPos.y);
     uniforms.uFadeNear.value = fadeNear;
     uniforms.uFadeFar.value = fadeFar;
-    mesh.position.set(eyeX, -0.01, -eyeY);
+    mesh.position.set(camPos.x, -0.01, camPos.z);
     mesh.scale.set(size, 1, size);
     sky.position.copy(camPos);
     sky.scale.setScalar(10);
-    const n = Math.min(MAX_STORMS, storms.length);
-    uniforms.uCount.value = n;
-    for (let i = 0; i < n; i++) {
-      const s = storms[i];
-      uniforms.uStormA.value[i].set(s.cx, s.cy, s.outerR, s.spin);
-      uniforms.uStormB.value[i].set(s.hue, s.active ? 1 : 0, s.n, s.dirMask);
-      pack(uniforms.uPhase.value, i, s.phases);
-      pack(uniforms.uBPhase.value, i, s.bphases);
+    uniforms.uOrigin.value.set(originI, originJ);
+    const W = GRID * TPC;
+    for (let gj = 0; gj < GRID; gj++) {
+      for (let gi = 0; gi < GRID; gi++) {
+        const o = (gj * W + gi * TPC) * 4;
+        const st = cellAt(originI + gi, originJ + gj);
+        if (!st) { data[o + 2] = -1; continue; }
+        const L = laneState(st);
+        data[o] = st.cx; data[o + 1] = st.cy; data[o + 2] = st.outerR; data[o + 3] = st.spin;
+        data[o + 4] = st.hue; data[o + 5] = st.id === activeId ? 1 : 0; data[o + 6] = st.n; data[o + 7] = L.mask;
+        for (let k = 0; k < MAXL; k++) { data[o + 8 + k] = L.phase[k]; data[o + 20 + k] = L.bphase[k]; }
+      }
     }
+    tex.needsUpdate = true;
+    const n = Math.min(FLOW_STORMS, flow.length);
+    uniforms.uCount.value = n;
+    for (let i = 0; i < n; i++) uniforms.uFlow.value[i].set(flow[i].cx, flow[i].cy, flow[i].outerR, flow[i].spin);
     uniforms.uHi.value = hi;
     uniforms.uOrbit.value = orbit;
     uniforms.uSag.value = sag || 0;

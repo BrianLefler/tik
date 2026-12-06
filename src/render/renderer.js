@@ -9,7 +9,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CFG } from '../sim/config.js';
 import { dirAt, wrap, angDiff } from '../sim/sim.js';
-import { createClouds, MAXL } from './clouds.js';
+import { createClouds, MAXL, GRID } from './clouds.js';
 import { FX } from './fx.js';
 import { buildShark, buildBlowfish, ACCENT } from './models.js';
 
@@ -99,8 +99,9 @@ export class Renderer {
     this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.1);
     this.scene.add(this.player.root);
 
-    this.buildBeatIndicator();
-    this.buildTrajectory();
+    this.buildDots();
+    this.scene.fog = new THREE.Fog(0x000000, 100, 400);
+    { const hz = this.clouds.uniforms.uHaze.value; this.scene.fog.color.setRGB(Math.pow(hz.r, 2.2) * 0.74, Math.pow(hz.g, 2.2) * 0.74, Math.pow(hz.b, 2.2) * 0.74); }
 
     // camera state
     this.camMode = 'forward';
@@ -129,38 +130,6 @@ export class Renderer {
     this.cloudRT.setSize(cw, ch);
     this.grade.uniforms.uAspect.value = w / h;
     this.fx.uniforms.uScale.value = h * pr * 0.9;
-  }
-
-  buildBeatIndicator() {
-    const mk = (inner, outer, color) => {
-      const g = new THREE.RingGeometry(inner, outer, 64);
-      g.rotateX(-Math.PI / 2);
-      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-      m.renderOrder = 3;
-      this.scene.add(m);
-      return m;
-    };
-    this.beatOuter = mk(0.965, 1.0, new THREE.Color(0.6, 1.4, 1.6));
-    this.beatTarget = mk(0.955, 1.0, new THREE.Color(0.5, 1.2, 1.4));
-  }
-
-  buildTrajectory() {
-    const g = new THREE.PlaneGeometry(1, 0.16);
-    g.translate(0.5, 0, 0);
-    g.rotateX(-Math.PI / 2);
-    this.trajUniforms = { uTime: { value: 0 }, uColor: { value: new THREE.Color(0.6, 1.8, 1.4) }, uLen: { value: 10 } };
-    const m = new THREE.ShaderMaterial({
-      uniforms: this.trajUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);} `,
-      fragmentShader: `uniform float uTime, uLen; uniform vec3 uColor; varying vec2 vUv;
-        void main(){ float d = fract(vUv.x * uLen / 1.2 - uTime * 2.0); float dash = smoothstep(0.0,0.1,d)*smoothstep(0.6,0.4,d);
-          float edge = 1.0 - abs(vUv.y - 0.5) * 2.0; float fade = smoothstep(1.0, 0.7, vUv.x);
-          gl_FragColor = vec4(uColor * dash * edge * fade, 1.0); }`,
-    });
-    this.traj = new THREE.Mesh(g, m);
-    this.traj.renderOrder = 3;
-    this.traj.visible = false;
-    this.scene.add(this.traj);
   }
 
   // ---------------------------------------------------------------- events
@@ -198,11 +167,27 @@ export class Renderer {
           }
           this.fx.burst(e.x, e.y, new THREE.Color(0.6, 1.6, 2.0), 70, 3.5, 0.5, 1.4);
           break;
-        case 'flounder':
-          this.flounderFx = 1;
-          this.fx.burst(sim.player.x, sim.player.y, new THREE.Color(1.2, 1.1, 1.0), 25, 1.5, 0.35, 0.6);
-          this.fx.shake(0.15);
+        case 'judge':
+          if (e.grade === 'miss') break;
+          {
+            // a good move: the shark surges and banks with a burst of vapour and a seam flash
+            const k = e.grade === 'perfect' ? 1 : 0.55;
+            const p = sim.player;
+            this.surge = k; this.seamFlash = k;
+            this.fx.burst(p.x, p.y, new THREE.Color(0.9 * k + 0.4, 1.3 * k + 0.4, 1.5 * k + 0.4), Math.round(14 + 30 * k), 2.4, 0.4, 0.55, 0.45);
+            this.fx.wave(p.x, p.y, new THREE.Color(0.35 * k, 0.9 * k, 1.1 * k), 1.6 + 1.2 * k, 0.35);
+          }
           break;
+        case 'flounder': {
+          // a bad move: a spray of sputtering sparks and the world sags in speed and colour
+          this.flounderFx = 1;
+          const p = sim.player;
+          this.fx.burst(p.x, p.y, new THREE.Color(1.2, 1.1, 1.0), 20, 1.5, 0.35, 0.6);
+          this.fx.burst(p.x, p.y, new THREE.Color(2.4, 0.9, 0.25), 45, 3.2, 0.18, 0.5, 0.5);
+          this.sputter = 0.8;
+          this.fx.shake(0.18);
+          break;
+        }
         case 'launch':
           this.fx.burst(sim.player.x, sim.player.y, new THREE.Color(0.6, 1.8, 2.2), 60, 3, 0.5, 0.8);
           this.fx.wave(sim.player.x, sim.player.y, new THREE.Color(0.5, 1.5, 2.0), 4, 0.6);
@@ -251,52 +236,68 @@ export class Renderer {
     const vs = 1 + 0.06 * Math.max(0, storm.n - 3);
     this.visScale = this.visScale ? this.visScale + (vs - this.visScale) * Math.min(1, dt * 2) : vs;
     const pulse = Math.exp(-frac * 5);
+    this.breath = Math.exp(-frac * 6);
 
-    // storms near the camera focus
-    const focusR = this.cam.dist * 1.3 + 20;
-    const near = sim.world.stormsNear(this.cam.fx, this.cam.fy, focusR);
     const jumpMode = sim.inJumpView;
     const tgt = p.mode === 'jump' ? sim.jumpTarget() : null;
-    for (const s of near) sim.materialize(s);
     this.frameNo = (this.frameNo || 0) + 1;
-    this.updateLanes(sim, near, dtBeats);
-    // creatures
+
+    // ---- storm-data window for the cloud shader (every cell, no capacity limit)
+    const c = this.cam;
+    const oi = Math.round(c.fx / CFG.cell) - GRID / 2, oj = Math.round(c.fy / CFG.cell) - GRID / 2;
+    const gridStorms = [];
+    for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
+      const st = sim.world.cell(oi + i, oj + j);
+      if (st) gridStorms.push(st);
+    }
+    this.updateLanes(sim, gridStorms, dtBeats);
+
+    // ---- creatures of every storm that can be on screen (inside the frustum and the haze)
+    const visible = this.visibleStorms(sim);
     const seen = new Set();
-    for (const s of near) {
-      for (const c of s.state.creatures) {
-        if (!c.alive) continue;
-        seen.add(c.id);
-        this.updateCreature(c, s, sim, beat, dt);
+    this.dots.count = 0;
+    const camP = this.camera.position;
+    const lod = 70;
+    for (const s of visible) {
+      if (!s.state) continue;
+      const isActive = s.id === storm.id;
+      for (const cr of s.state.creatures) {
+        if (!cr.alive) continue;
+        const d = Math.hypot(cr.x - camP.x, cr.y + camP.z, camP.y);
+        const entry = this.models.get(cr.id);
+        // full model near the camera (with hysteresis); a glowing instanced bead beyond
+        if (isActive || d < (entry ? lod * 1.15 : lod)) {
+          seen.add(cr.id);
+          this.updateCreature(cr, s, sim, beat, dt, d);
+        } else this.addDot(cr, beat);
       }
     }
+    this.dots.instanceMatrix.needsUpdate = true;
+    if (this.dots.instanceColor) this.dots.instanceColor.needsUpdate = true;
     for (const [id, m] of this.models) {
       if (!seen.has(id)) { this.scene.remove(m.model.root); this.models.delete(id); }
     }
 
     this.updatePlayer(sim, beat, dt, frac);
-    this.updateTrajectory(sim, tgt);
     this.updateCamera(sim, dt, playing);
 
-    // clouds
+    // clouds + matching fog for everything in the scene
     const hi = p.mode === 'stream' || p.mode === 'glide' || p.mode === 'flounder' ? (p.glide ? p.glide.toRing : p.ring) : -1;
     this.orbitVis += ((jumpMode ? 1 : 0) - this.orbitVis) * Math.min(1, dt * 5);
-    const storms = near
-      .map((s) => ({ s, d: Math.hypot(s.cx - this.cam.fx, s.cy - this.cam.fy) - s.outerR }))
-      .sort((a, b) => a.d - b.d)
-      .map(({ s }) => ({
-        id: s.id, cx: s.cx, cy: s.cy, outerR: s.outerR, spin: s.spin, hue: s.hue, n: s.n,
-        active: s.id === storm.id, dirMask: this.lanes.get(s.id).mask,
-        phases: this.lanes.get(s.id).phase, bphases: this.lanes.get(s.id).bphase,
-      }));
-    const c = this.cam;
-    const fwd = this.camMode === 'forward';
+    const fwd = this.camMode === 'forward' && playing;
+    const h = this.camera.position.y;
+    const fadeNear = fwd ? 30 + h * 0.9 : c.dist * 1.1, fadeFar = fwd ? 165 + h * 2.4 : c.dist * 2.8 + 40;
+    this.fadeNear = fadeNear; this.fadeFar = fadeFar;
+    this.scene.fog.near = fadeNear; this.scene.fog.far = fadeFar;
+    const flow = gridStorms
+      .map((s) => ({ s, d: Math.hypot(s.cx - c.fx, s.cy - c.fy) - s.outerR }))
+      .sort((a, b) => a.d - b.d).slice(0, 6).map((e) => e.s);
     this.clouds.update({
-      time: this.flowTime, pulse,
-      eyeX: fwd ? c.ex : c.fx, eyeY: fwd ? c.ey : c.fy, camPos: this.camera.position,
-      size: fwd ? 1400 : Math.max(80, c.dist * 8),
-      fadeNear: fwd ? 40 + this.camera.position.y * 0.9 : c.dist * 1.1,
-      fadeFar: fwd ? 220 + this.camera.position.y * 2.2 : c.dist * 2.8,
-      storms, hi, orbit: this.orbitVis, sag: this.flounderFx,
+      time: this.flowTime, pulse, beatFrac: frac, camPos: this.camera.position,
+      size: Math.max(400, fadeFar * 2.6),
+      fadeNear, fadeFar, originI: oi, originJ: oj,
+      cellAt: (i, j) => sim.world.cell(i, j), laneState: (st) => this.lanes.get(st.id),
+      activeId: storm.id, flow, hi, orbit: this.orbitVis, sag: this.flounderFx,
     });
 
     this.fx.update(dt);
@@ -314,6 +315,77 @@ export class Renderer {
     this.gl.render(this.clouds.scene, this.camera);
     this.gl.setRenderTarget(null);
     this.composer.render(dt);
+  }
+
+  /** storms whose bounding sphere is inside the camera frustum and the haze; materialised on a budget */
+  visibleStorms(sim) {
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    this._pm = this._pm || new THREE.Matrix4();
+    this._fr = this._fr || new THREE.Frustum();
+    this._sph = this._sph || new THREE.Sphere();
+    this._pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this._fr.setFromProjectionMatrix(this._pm);
+    const far = this.fadeFar || 300;
+    const cx = cam.position.x, cy = -cam.position.z;
+    const out = [];
+    let pre = 4; // background budget: materialise everything around us before it can come into view
+    for (const s of sim.world.stormsNear(cx, cy, far)) {
+      if (!s.state && pre > 0 && Math.hypot(s.cx - cx, s.cy - cy) < far * 0.8) { sim.materialize(s); pre--; }
+      this._sph.center.set(s.cx, 0, -s.cy);
+      this._sph.radius = s.outerR + CFG.orbitGap + 3;
+      const d = this._sph.center.distanceTo(cam.position) - this._sph.radius;
+      if (s.id !== sim.activeId && (d > far || !this._fr.intersectsSphere(this._sph))) continue;
+      out.push({ s, d });
+    }
+    out.sort((a, b) => a.d - b.d);
+    // debug metric: storms clearly on screen (less than half hazed) whose creatures aren't there yet
+    const clear = (this.fadeNear || 100) + 0.5 * (far - (this.fadeNear || 100));
+    let popin = 0;
+    for (const e of out) if (!e.s.state && e.d < clear) popin++;
+    if (this.frameNo > 90 && popin > (this.popinMax || 0)) { this.popinMax = popin; this.popinWhen = sim.player.mode + '@' + sim.beat.toFixed(1); }
+    let budget = 6;
+    for (const { s } of out) if (!s.state && budget-- > 0) sim.materialize(s);
+    return out.map((e) => e.s);
+  }
+
+  buildDots() {
+    const g = new THREE.IcosahedronGeometry(0.4, 1);
+    const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, fog: true });
+    this.dots = new THREE.InstancedMesh(g, m, 8000);
+    this.dots.count = 0;
+    this.dots.frustumCulled = false;
+    this.dots.setColorAt(0, new THREE.Color());
+    this.scene.add(this.dots);
+    this._dm = new THREE.Matrix4();
+    this._dq = new THREE.Quaternion();
+    this._dv = new THREE.Vector3();
+    this._ds = new THREE.Vector3();
+  }
+
+  /** distant creature: a glowing bead in its warning colour, bobbing on the beat */
+  addDot(cr, beat) {
+    const i = this.dots.count;
+    if (i >= 8000) return;
+    let col, size;
+    if (cr.kind === 'fish') {
+      col = cr.state === 'armed' ? ACCENT.threat : ACCENT.food;
+      size = cr.state === "armed" ? 1.0 : 0.75;
+    } else {
+      col = cr.role === 'juv' ? ACCENT.food : ACCENT.threat;
+      size = 1.1 * cr.size;
+    }
+    const bob = 1 + 0.25 * Math.exp(-(beat - Math.floor(beat)) * 6);
+    this._dv.set(cr.x, 0.4, -cr.y);
+    this._ds.set(size * bob, size * 0.6 * bob, size * bob).multiplyScalar(0.8 * this.visScale);
+    this._dm.compose(this._dv, this._dq, this._ds);
+    this.dots.setMatrixAt(i, this._dm);
+    const cp = this.camera.position;
+    const dd = Math.hypot(cr.x - cp.x, cr.y + cp.z, cp.y);
+    const nf = this.fadeNear || 60, ff = this.fadeFar || 250;
+    const t = Math.max(0, Math.min(1, (dd - nf) / (ff - nf)));
+    this.dots.setColorAt(i, tmpC.copy(col).multiplyScalar(0.16 * (1 - 0.75 * t)));
+    this.dots.count = i + 1;
   }
 
   /**
@@ -344,10 +416,10 @@ export class Renderer {
         L.bphase[k] = (L.bphase[k] + 0.5 * (wl + wh) * dtBeats) % TAU;
       }
     }
-    if (this.lanes.size > 400) for (const [id, L] of this.lanes) if (L.seen !== this.frameNo) this.lanes.delete(id);
+    if (this.lanes.size > 3000) for (const [id, L] of this.lanes) if (L.seen !== this.frameNo) this.lanes.delete(id);
   }
 
-  updateCreature(c, storm, sim, beat, dt) {
+  updateCreature(c, storm, sim, beat, dt, camDist = 0) {
     let entry = this.models.get(c.id);
     if (!entry) {
       let model;
@@ -358,6 +430,8 @@ export class Renderer {
       this.models.set(c.id, entry);
     }
     const m = entry.model;
+    // additive halos don't take fog: fade them out with the haze instead
+    m.halo.material.opacity = 1 - Math.max(0, Math.min(1, (camDist - (this.fadeNear || 100)) / ((this.fadeFar || 300) - (this.fadeNear || 100))));
     const dx = c.x - entry.px, dy = c.y - entry.py;
     entry.px = c.x; entry.py = c.y;
     let yaw;
@@ -369,7 +443,7 @@ export class Renderer {
     entry.yaw = entry.yaw === null ? yaw : entry.yaw + angDiff(entry.yaw, yaw) * Math.min(1, dt * 10);
     m.root.position.set(c.x, 0.35, -c.y);
     m.root.rotation.y = entry.yaw;
-    m.root.scale.setScalar(entry.base * this.visScale);
+    m.root.scale.setScalar(entry.base * this.visScale * (1 + 0.1 * Math.exp(-(beat - Math.floor(beat)) * 7)));
 
     if (c.kind === 'fish') {
       let wake = 0;
@@ -401,7 +475,10 @@ export class Renderer {
   }
 
   animateShark(m, beat, lean, speedK) {
-    const ph = Math.cos(Math.PI * beat);
+    // the tail whips across on every beat (alternating sides), then glides
+    const fr = beat - Math.floor(beat);
+    const side = Math.floor(beat) % 2 ? 1 : -1;
+    const ph = side * (2 * (1 - Math.exp(-fr * 9)) - 1);
     m.tail.rotation.y = ph * 0.45 * speedK;
     m.tail2.rotation.y = Math.cos(Math.PI * beat - 0.9) * 0.55 * speedK;
     m.body.rotation.y = -ph * 0.08 * speedK;
@@ -421,22 +498,35 @@ export class Renderer {
       e.yaw += angDiff(e.yaw, yaw) * Math.min(1, dt * 12);
     }
     const thrash = p.mode === 'flounder' ? Math.sin(this.time * 30) * 0.6 : 0;
-    m.root.position.set(p.x, 0.45, -p.y);
-    m.root.scale.setScalar(1.65 * this.visScale);
+    this.surge = (this.surge || 0) * Math.exp(-dt * 5);
+    this.seamFlash = (this.seamFlash || 0) * Math.exp(-dt * 4);
+    // seen from jump-view altitude the shark grows so its nose stays a readable aiming cue
+    const alt = this.camMode === 'forward' ? Math.max(0, this.camera.position.y - 20) / 32 : 0;
+    this.altScale = 1 + alt;
+    const lunge = 0.6 * this.surge * this.visScale;
+    m.root.position.set(p.x + Math.cos(e.yaw) * lunge, 0.45, -(p.y + Math.sin(e.yaw) * lunge));
+    m.root.scale.setScalar(1.65 * this.visScale * this.altScale);
+    m.root.scale.x *= 1 + 0.18 * this.surge;
     m.root.rotation.y = e.yaw + thrash;
     const lean = p.glide ? (p.glide.toR > p.glide.fromR ? -1 : 1) * Math.sin(Math.PI * p.glide.t) : 0;
     this.animateShark(m, beat, lean * 0.8, p.mode === 'flounder' ? 2.2 : 1);
     const jumpGlow = p.mode === 'jump' || p.mode === 'flight' ? 1.3 : 1;
-    m.glow.color.copy(ACCENT.player).multiplyScalar(jumpGlow * (1 + 0.35 * Math.exp(-frac * 6)));
+    // seams flash on every beat (the in-world metronome) and harder after a good move
+    m.glow.color.copy(ACCENT.player).multiplyScalar(jumpGlow * (0.75 + 1.1 * Math.exp(-frac * 7) + 1.6 * this.seamFlash));
+    if (this.sputter > 0 && !dead) {
+      this.sputter -= dt;
+      if (Math.random() < 0.6) this.fx.burst(p.x, p.y, tmpC.setRGB(2.2, 0.8, 0.2), 3, 2.0, 0.14, 0.35, 0.5);
+    }
 
     // trail particles from the tail
     if (!dead && sim.player.mode !== 'dead') {
-      const n = p.mode === 'flight' ? 3 : 1;
+      const n = p.mode === 'flight' ? 3 : p.mode === 'jump' ? 2 : 1;
       for (let i = 0; i < n; i++) {
         const back = 0.6;
         const tx = p.x - Math.cos(e.yaw) * back + (Math.random() - 0.5) * 0.1;
         const ty = p.y - Math.sin(e.yaw) * back + (Math.random() - 0.5) * 0.1;
-        this.fx.emit(tx, ty, 0.42, 0, 0, 0.05, tmpC.setRGB(0.08, 0.4, 0.55), 0.22, p.mode === 'flight' ? 1.0 : 0.7, 0.5);
+        const big = this.altScale || 1;
+        this.fx.emit(tx, ty, 0.42, 0, 0, 0.05, tmpC.setRGB(0.08, 0.4, 0.55).multiplyScalar(p.mode === 'jump' ? 2.2 : 1), 0.22 * big, p.mode === 'flight' || p.mode === 'jump' ? 1.4 : 0.7, 0.5);
       }
     }
     // rival wakes
@@ -449,36 +539,6 @@ export class Renderer {
         tmpC.copy(ent.model.glow.color).multiplyScalar(0.25), 0.25 * s, 0.5, 0.5);
     }
 
-    // beat indicator: shrinking ring lands on the target ring exactly on the beat
-    const showBeat = !dead && p.mode !== 'flight';
-    this.beatOuter.visible = this.beatTarget.visible = showBeat;
-    if (showBeat) {
-      const toBeat = 1 - frac;
-      const R0 = 1.45 * this.visScale;
-      const rr = R0 + toBeat * 1.5;
-      this.beatOuter.position.set(p.x, 0.06, -p.y);
-      this.beatOuter.scale.setScalar(rr);
-      const k = Math.pow(1 - toBeat, 2) * 0.45;
-      this.beatOuter.material.color.setRGB(0.25 * k, 1.0 * k, 1.3 * k);
-      const hit = Math.exp(-frac * 7);
-      this.beatTarget.position.set(p.x, 0.05, -p.y);
-      this.beatTarget.scale.setScalar(R0 + hit * 0.12);
-      this.beatTarget.material.color.setRGB(0.04 + hit * 0.2, 0.16 + hit * 0.6, 0.22 + hit * 0.75);
-    }
-  }
-
-  updateTrajectory(sim, tgt) {
-    const p = sim.player;
-    if (!tgt || !tgt.storm) { this.traj.visible = false; return; }
-    this.traj.visible = true;
-    const len = tgt.direct ? tgt.dist : 26;
-    this.traj.position.set(p.x, 0.15, -p.y);
-    this.traj.scale.set(len, 1, 1.5);
-    this.traj.rotation.y = Math.atan2(tgt.hy, tgt.hx);
-    this.trajUniforms.uLen.value = len;
-    this.trajUniforms.uTime.value = this.time;
-    if (tgt.direct) this.trajUniforms.uColor.value.setRGB(0.5, 1.9, 1.3);
-    else this.trajUniforms.uColor.value.setRGB(1.6, 1.0, 0.3);
   }
 
   updateCamera(sim, dt, playing) {
@@ -518,13 +578,13 @@ export class Renderer {
     const R = storm.outerR;
     let want;
     if (jv) want = [8, 128, 46, 0, 54];
-    else if (flight) want = [16, 22, 44, 0, 58];
+    else if (flight) want = [18, 10, 30, 0, 58];
     else want = [6.5 + 0.28 * R, 7 + 0.62 * R, 9 + 0.5 * R, 0.42, 56];
     let f = this.fwd;
     if (!f) f = this.fwd = { yaw: heading, back: want[0], hgt: want[1], ahead: want[2], lean: want[3], x: p.x, y: p.y };
     // the camera eases up into jump view and back down on cancel / landing
     const up = want[1] > f.hgt;
-    const kz = 1 - Math.exp(-dt * (jv ? (up ? 1.6 : 2.2) : up ? 2 : 1.3));
+    const kz = 1 - Math.exp(-dt * (jv ? (up ? 1.6 : 2.2) : flight ? 2.6 : up ? 2 : 1.3));
     f.back += (want[0] - f.back) * kz; f.hgt += (want[1] - f.hgt) * kz;
     f.ahead += (want[2] - f.ahead) * kz; f.lean += (want[3] - f.lean) * kz;
     const kYaw = 1 - Math.exp(-dt * (flight ? 3 : jv ? 4 : 2.4));
@@ -534,7 +594,10 @@ export class Renderer {
     const [sx, sy] = this.fx.shakeOffset(this.time);
     const hx = Math.cos(f.yaw), hy = Math.sin(f.yaw);
     // look-at: ahead along the heading, pulled toward the storm's eye
-    let lx = f.x + hx * f.ahead, ly = f.y + hy * f.ahead;
+    // never look so far ahead that the shark drops off the bottom of the screen
+    const thS = Math.atan2(f.hgt, f.back);
+    const ahead = Math.min(f.ahead, f.hgt / Math.tan(Math.max(0.12, thS - 0.36)) - f.back);
+    let lx = f.x + hx * ahead, ly = f.y + hy * ahead;
     lx += (storm.cx - lx) * f.lean; ly += (storm.cy - ly) * f.lean;
     const breath = this.breath || 0; // in-world beat: the camera breathes with the kick
     this.camera.position.set(f.x - hx * f.back + sx, f.hgt * (1 - 0.012 * breath), -(f.y - hy * f.back + sy));

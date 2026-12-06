@@ -5,7 +5,7 @@ export class HUD {
   constructor() {
     this.el = {
       hud: $('hud'), meter: $('meter'), fill: $('meter-fill'), bpm: $('bpm'), combo: $('combo'),
-      hint: $('hint'), popups: $('popups'), title: $('title'), dead: $('dead'), deadTitle: $('dead-title'),
+      hint: $('hint'), title: $('title'), dead: $('dead'), deadTitle: $('dead-title'),
       deadSub: $('dead-sub'), win: $('win'), winStats: $('win-stats'),
     };
     this.lastHint = '';
@@ -31,31 +31,12 @@ export class HUD {
 
   showTitle(v) { this.el.title.classList.toggle('hidden', !v); this.el.hud.classList.toggle('hidden', v); }
 
-  popup(text, cls, x, y) {
-    const d = document.createElement('div');
-    d.className = 'pop ' + cls;
-    d.textContent = text;
-    d.style.left = x + 'px';
-    d.style.top = y + 'px';
-    this.el.popups.appendChild(d);
-    setTimeout(() => d.remove(), 850);
-  }
-
   handleEvents(events, sim, project) {
     for (const e of events) {
-      const p = sim.player;
-      const [x, y] = project(p.x, p.y, 0.6);
       switch (e.type) {
-        case 'judge':
-          if (e.grade === 'perfect') this.popup('PERFECT', 'perfect', x, y - 40);
-          else if (e.grade === 'good') this.popup('GOOD', 'good', x, y - 40);
-          else this.popup('MISS', 'miss', x, y - 40);
-          if (e.grade !== 'miss') this.tut.moved = true;
-          break;
-        case 'eat':
-          this.tut.ate = true;
-          this.popup(e.kind === 'shark' ? '+ RIVAL!' : '+ CRUNCH', 'eat', x, y - 70);
-          break;
+        // feedback for moves and meals is all in-world (renderer); the HUD only tracks the tutorial
+        case 'judge': if (e.grade !== 'miss') this.tut.moved = true; break;
+        case 'eat': this.tut.ate = true; break;
         case 'jumpEnter': this.tut.jumpHint = true; break;
         case 'launch': this.tut.jumped = true; break;
         case 'death': {
@@ -108,9 +89,8 @@ export class HUD {
     if (t.startBeat === null) t.startBeat = sim.beat;
     const inFirst = sim.activeId === '0,0' && sim.visited.size === 1;
     if (sim.state === 'won' || p.mode === 'dead' || p.mode === 'flight') hint = '';
-    else if (p.mode === 'jump') hint = sim.jumpTarget().direct
-      ? `${this.up} on the beat: <b>LAUNCH</b> · ${this.down}: back`
-      : 'Wait until the line points at a storm';
+    else if (p.mode === 'jump') hint = this.tut.jumped ? ''
+      : `Aim with your nose: ${this.up} on the beat to leap · ${this.down} back`;
     else if (inFirst) {
       const n = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest').length;
       if (!t.moved) hint = `${this.up} / ${this.down} <b>on the beat</b> to switch streams`;

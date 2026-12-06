@@ -43,9 +43,15 @@ control, and a change only works **on the beat**.
 - Fill the **satiety** meter to win. It drains slowly, and if it empties you starve.
 - Dying sends you back to the first storm with the same map.
 - **Leaping:** from the outermost stream, move outward on the beat to enter jump view: you circle the
-  launch orbit (a faint band outside the storm) and a trajectory line shows where you'd go. The target
-  storm's rim lights up green; aim is forgiving. Move outward on the beat again to launch, or inward to
-  cancel. The tempo never changes for jumps; flights take roughly 4 to 8 beats.
+  launch orbit while the camera climbs high above the clouds. There is no aiming line: your shark's nose
+  (and its wake) is the aim. Move outward on the beat again to leap along a dead-straight tangent, or
+  inward to cancel. Storms are forgiving to hit; only if your line misses everything within range does
+  the jet stream bend you into the nearest storm. Flights take roughly 4 to 12 beats. The tempo never
+  changes for jumps.
+- **No UI in the playfield.** The beat lives in the world: on every kick the lanes swell and a ripple
+  runs out from the eye, the shark's seams flash and its tail whips, creatures bob, and the camera
+  breathes. A good move surges the shark forward with a burst of vapour (bigger for a perfect); a bad one
+  sputters sparks and the whole world sags in speed and colour. Hints sit small at the bottom-left edge.
 - Blowfish drift slowly, sleeping or armed. Sleeping ones you leave too long arm themselves, then
   sink out of the storm a little later (you lose the meal). Armed ones form gates and walls with gaps. Every storm has one
   lane that never arms, and arriving creatures are shoved away from your landing point.
@@ -82,7 +88,8 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 - rhythm judgement, floundering and tempo
 - eating, waking blowfish (and woken blowfish sinking away), fixed current directions
 - death and restart, and starvation
-- jump view, cancelling and launching. Every launch must land in another storm, and the tempo stays put.
+- jump view, cancelling and launching. Every launch must land in another storm (straight line, or the
+  fallback bend), and the tempo stays put.
 - the speed sliders: angular speed scales linearly, and there is no tunnelling at 4×
 - blowfish speed, the never-armed safe lane and safe arrivals
 - juvenile chases and predator evasion
