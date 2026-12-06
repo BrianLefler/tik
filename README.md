@@ -60,7 +60,9 @@ control, and a change is only clean **on the beat**.
 - The little fish are **lowfish**, in two states. A **slowfish** (resting) is slim, deflated, sleepy
   and green: a green-tinted hide with rows of glowing green spots. It is food. A **blowfish** (armed)
   is the same fish inflated to about six times the volume: fat, spiky, its hide cracked into ember-red
-  fissures. It is lethal. Slowfish wake and become blowfish if you wait too long: over the last six
+  fissures. It is lethal. Slowfish wake and become blowfish if you wait too long (34 to 68 seconds
+  of play after you first enter a storm, less in harder storms; timed in seconds, so the climbing tempo
+  does not hurry them): over the last six
   beats they swell in gulps on the beat while the green drains to amber, then red, and then they burst
   into a blowfish. The collision size follows what you see (small slowfish, big blowfish).
 - **Green** is food: slowfish, and rival sharks smaller than you. **Red** is lethal: blowfish, and

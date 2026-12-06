@@ -160,14 +160,16 @@ test('(d) slowfish wake into blowfish (with a telegraph) if the player dawdles',
   const fish = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest' && !c.noWake);
   const sleepers = sim.activeStorm.state.creatures.filter((c) => c.noWake);
   assert.ok(fish.length >= 4);
-  const wakes = fish.map((f) => f.wakeAt).sort((a, b) => a - b);
-  assert.ok(wakes[0] >= 24 && wakes[wakes.length - 1] <= 48 * 1.5, `wake ${wakes}`);
+  // timers run in seconds of play: about twice the old 24-48 beats at the starting tempo
+  const wakes = fish.map((f) => f.wakeSec).sort((a, b) => a - b);
+  assert.ok(wakes[0] >= CFG.wakeMinSec && wakes[wakes.length - 1] <= CFG.wakeMaxSec * 1.4, `wake ${wakes}`);
   assert.ok(new Set(wakes).size > 1, 'staggered');
+  assert.ok(fish.every((f) => f.wakeAt - sim.beat >= 2 * 24 * 0.9), 'in beats at 84 BPM: twice the old timers');
   // avoid everything by just stepping without the player in the storm's rings
   sim.player.mode = 'jump'; // park the player outside the rings so nothing is eaten
   sim.player.ring = sim.activeStorm.n;
   const seen = new Set();
-  for (let b = 0; b < 80; b++) { sim.step(1); for (const t of types(sim)) seen.add(t); }
+  for (let b = 0; b < 200; b++) { sim.step(1); for (const t of types(sim)) seen.add(t); }
   assert.ok(seen.has('wakeWarn'));
   assert.ok(seen.has('wake'));
   assert.ok(fish.every((f) => f.state === 'armed' || !f.alive));
@@ -468,7 +470,7 @@ test('lowfish and sharks fit their lanes; collision radii follow the drawn size'
   }
   // a slowfish is small, swells while it wakes, and the blowfish is big
   const f = makeFish(0, 0, 'rest');
-  f.wakeAt = 100;
+  f.wakeAt = 100; f.warned = true;
   const r0 = radiusOf(f, 90), r1 = radiusOf(f, 97), r2 = radiusOf(f, 99.9);
   assert.equal(r0, CFG.fishRestRadius);
   assert.ok(r0 < r1 && r1 < r2 && r2 <= CFG.fishSwellRadius + 1e-9);
@@ -523,4 +525,25 @@ test('safe arrival: no death in the first beats after landing, and nothing is mo
   }
   assert.ok(arrivals > 200, `${arrivals} arrivals`);
   assert.ok(steered > 20, 'some arrivals were steered away from the straight-line impact');
+});
+
+test('wake timers run in seconds, so a fast tempo does not hurry the slowfish', () => {
+  for (const bpm of [84, 170]) {
+    const { sim, storm } = arena({ n: 3, ring: 2 });
+    sim.rise = 0; sim.bpm = bpm;
+    const f = makeFish(0, 2, 'rest');
+    storm.state.creatures.push(f);
+    f.wakeSec = sim.runSecs + 40;
+    sim.player.mode = 'jump'; sim.player.ring = storm.n; // park outside the lanes
+    let warnAt = null, wokeAt = null, warnBeat = null, wokeBeat = null;
+    for (let b = 0; b < 400 && wokeAt === null; b++) {
+      sim.step(1);
+      for (const e of sim.drainEvents()) {
+        if (e.type === 'wakeWarn' && e.id === f.id) { warnAt = sim.runSecs; warnBeat = sim.beat; }
+        if (e.type === 'wake' && e.id === f.id) { wokeAt = sim.runSecs; wokeBeat = sim.beat; }
+      }
+    }
+    assert.ok(Math.abs(wokeAt - 40) < 1, `${bpm} BPM: woke after ${wokeAt.toFixed(1)} s`);
+    assert.equal(wokeBeat - warnBeat, CFG.wakeWarnBeats, 'the telegraph still lasts its beats');
+  }
 });

@@ -33,6 +33,8 @@ export const CFG = {
   fishRestRadius: 0.24,      // a slowfish: slim, deflated
   fishSwellRadius: 0.34,     // a slowfish about to wake has swollen to this
   fishArmedRadius: 0.45,     // a blowfish: fat (body 0.36), spiky (spine tips 0.52), inside its lane
+  wakeMinSec: 34,            // slowfish wake 34-68 s of play after you first enter a storm (x difficulty)
+  wakeMaxSec: 68,
   wakeWarnBeats: 6,
   armedBeats: 24,            // a woken blowfish sinks away 24-35 beats after arming (gate fish stay)
 

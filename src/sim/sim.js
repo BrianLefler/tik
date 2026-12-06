@@ -79,6 +79,7 @@ export function swellOf(c, beat) {
   if (c.kind !== 'fish') return 0;
   if (c.state === 'armed') return 1;
   if (!(c.wakeAt < Infinity) || beat === undefined) return 0;
+  if (c.wakeSec < Infinity && !c.warned) return 0; // only a telegraphed fish swells
   return Math.max(0, Math.min(1, 1 - (c.wakeAt - beat) / CFG.wakeWarnBeats));
 }
 /** collision radius, matching the drawn size (a waking slowfish swells) */
@@ -106,7 +107,7 @@ export const isFood = (c) => (c.kind === 'fish' ? c.state === 'rest' : c.role ==
 
 let NEXT_ID = 1;
 export function makeFish(ring, angle, state = 'rest') {
-  return { id: NEXT_ID++, kind: 'fish', state, ring, r: ringRadiusN(ring), angle, glide: null, wakeAt: Infinity, alive: true, x: 0, y: 0 };
+  return { id: NEXT_ID++, kind: 'fish', state, ring, r: ringRadiusN(ring), angle, glide: null, wakeAt: Infinity, wakeSec: Infinity, alive: true, x: 0, y: 0 };
 }
 export function makeShark(role, ring, angle, size) {
   return {
@@ -277,15 +278,17 @@ export class Sim {
     if (!st.entered) {
       st.entered = true;
       const rng = mulberry32(st.rngSeed);
-      // wake timers: staggered, faster deeper into the world and the more storms visited
+      // Wake timers, in SECONDS of play (the tempo climbs fast, so timers counted in
+      // beats would collapse at high BPM): staggered, faster deeper into the world and
+      // the more storms visited.
       const scale = storm.first ? 1.4 : Math.max(0.6, 1 - 0.05 * st.d - 0.02 * this.visited.size);
       const resting = st.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest' && !c.noWake);
       resting.forEach((c, idx) => {
-        const lo = 24 * scale, hi = 48 * scale;
-        const t = lo + (hi - lo) * ((idx + rng()) / Math.max(1, resting.length));
-        c.wakeAt = Math.round(this.beat + t);
+        const lo = CFG.wakeMinSec * scale, hi = CFG.wakeMaxSec * scale;
+        c.wakeSec = this.runSecs + lo + (hi - lo) * ((idx + rng()) / Math.max(1, resting.length));
       });
     }
+    this._projectWakes(st, this.beat);
     if (!initial) this.emit('arrive', { storm: storm.id });
   }
 
@@ -491,7 +494,8 @@ export class Sim {
     for (const c of s.state.creatures) {
       if (!c.alive) continue;
       if (c.kind === 'fish') {
-        const armAt = c.state === 'armed' ? 0 : c.wakeAt < Infinity ? Math.max(0, Math.ceil(c.wakeAt - 1e-9) - beatArr) : Infinity;
+        const wakeB = c.warned || !(c.wakeSec < Infinity) ? c.wakeAt : this.beat + ((c.wakeSec - this.runSecs) * this.bpm) / 60;
+        const armAt = c.state === 'armed' ? 0 : wakeB < Infinity ? Math.max(0, Math.ceil(wakeB - 1e-9) - beatArr) : Infinity;
         if (armAt > H) continue;
         hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * CFG.fishSpeed * ss) / ringRadiusN(c.ring), from: armAt, rad: CFG.fishArmedRadius, pred: false });
       } else if (c.role === 'pred') {
@@ -760,6 +764,7 @@ export class Sim {
       else this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + this.rise));
     }
     // slowfish waking into blowfish
+    this._projectWakes(st, k);
     for (const c of st.creatures) {
       if (c.kind !== 'fish' || !c.alive) continue;
       if (c.state === 'armed' && c.leaveAt !== undefined && k >= c.leaveAt) {
@@ -770,7 +775,12 @@ export class Sim {
         continue;
       }
       if (c.state !== 'rest') continue;
-      if (c.wakeAt - k === CFG.wakeWarnBeats) this.emit('wakeWarn', { id: c.id });
+      if (!c.warned && c.wakeAt - k <= CFG.wakeWarnBeats + 1e-9) {
+        // the telegraph: from here the wake is fixed in beats, so the swelling always takes wakeWarnBeats
+        c.warned = true;
+        c.wakeAt = k + CFG.wakeWarnBeats;
+        this.emit('wakeWarn', { id: c.id });
+      }
       if (k >= c.wakeAt) {
         c.state = 'armed';
         c.leaveAt = k + CFG.armedBeats + Math.floor(this.rng() * 12);
@@ -791,6 +801,15 @@ export class Sim {
       if (s.glide) continue;
       s.intent = this._sharkChoice(s, storm, k);
       if (!s.intent) s.cooldown = 0;
+    }
+  }
+
+  /** a slowfish's wake, in beats at the current tempo (fixed once its telegraph has begun) */
+  _projectWakes(st, beat) {
+    for (const c of st.creatures) {
+      if (c.kind === 'fish' && c.state === 'rest' && !c.warned && c.wakeSec < Infinity) {
+        c.wakeAt = beat + ((c.wakeSec - this.runSecs) * this.bpm) / 60;
+      }
     }
   }
 
