@@ -1,4 +1,6 @@
-# Skyshark
+# Tik
+
+*Do you know the song?*
 
 A rhythm game about a biomechanical skyshark hunting in the cloud storms of a gas giant.
 Plain HTML + ES modules + three.js r170 (loaded from jsDelivr through an import map). No build step.

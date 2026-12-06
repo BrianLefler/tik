@@ -1,9 +1,9 @@
 {
-  "name": "skyshark",
+  "name": "tik",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A rhythm game about a biomechanical skyshark hunting in gas-giant storms.",
+  "description": "Tik — Do you know the song? A rhythm game about a biomechanical skyshark hunting in gas-giant storms.",
   "scripts": {
     "test": "node --test",
     "serve": "python3 -m http.server 8000"

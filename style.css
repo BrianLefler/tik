@@ -93,6 +93,7 @@ html, body {
   filter: drop-shadow(0 4px 30px rgba(255, 150, 90, 0.35));
 }
 .panel h2 { font-size: clamp(36px, 9vw, 72px); letter-spacing: 0.2em; margin: 0 0 10px; color: #ff6a50; text-shadow: 0 0 30px rgba(255, 60, 40, 0.6); }
+.subtitle { margin: -8px 0 18px; font-size: 15px; letter-spacing: 0.3em; text-transform: none; font-style: italic; color: #f1c9a0; }
 .eyebrow { font-size: 12px; letter-spacing: 0.4em; text-transform: uppercase; color: var(--dim); }
 .controls { font-size: 15px; line-height: 1.9; color: var(--ink); opacity: 0.9; }
 .controls b { color: var(--cyan); font-weight: 600; }
@@ -122,7 +123,7 @@ html, body {
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 10px 60px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
-#title .panel h1 { margin-bottom: 14px; }
+#title .panel h1 { margin-bottom: 14px; font-size: clamp(80px, 20vw, 170px); letter-spacing: 0.3em; padding-left: 0.3em; }
 .tiny { margin-top: 10px; font-size: 11px; letter-spacing: 0.12em; color: var(--dim); }
 #notice {
   position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 20; pointer-events: none;
@@ -133,5 +134,6 @@ html, body {
 @media (max-width: 640px) {
   #title .panel { padding: 20px 14px; }
   .panel h1 { font-size: 13vw; letter-spacing: 0.1em; }
+  #title .panel h1 { font-size: 26vw; }
   .cta { font-size: 14px; letter-spacing: 0.22em; }
 }

@@ -14,6 +14,12 @@ const opt = {
   cam: params.get('cam'),
 };
 
+// persisted settings (tik.*; falls back to the old skyshark.* keys)
+const store = {
+  get(k) { try { return localStorage.getItem('tik.' + k) ?? localStorage.getItem('skyshark.' + k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem('tik.' + k, v); } catch { /* private mode */ } },
+};
+
 const errBox = document.getElementById('error');
 function showError(msg) {
   errBox.textContent += msg + '\n';
@@ -49,11 +55,11 @@ const camBtns = [document.getElementById('btn-cam'), document.getElementById('bt
 function setCam(mode) {
   if (mode !== 'orbit' && mode !== 'fixed') mode = 'orbit';
   renderer.camMode = mode;
-  try { localStorage.setItem('skyshark.cam', mode); } catch { /* private mode */ }
+  store.set('cam', mode);
   for (const b of camBtns) b.textContent = 'CAM: ' + mode.toUpperCase();
 }
 let storedCam = null;
-try { storedCam = localStorage.getItem('skyshark.cam'); } catch { /* ignore */ }
+storedCam = store.get('cam');
 setCam(opt.cam || storedCam || 'orbit');
 const toggleCam = () => setCam(renderer.camMode === 'orbit' ? 'fixed' : 'orbit');
 for (const b of camBtns) b.addEventListener('pointerdown', (e) => { e.stopPropagation(); toggleCam(); });
@@ -69,12 +75,12 @@ if (opt.mute) muteBtn.classList.add('hidden');
 
 // ---------------------------------------------------------------- audio latency offset
 let offsetMs = 0;
-try { offsetMs = parseInt(localStorage.getItem('skyshark.latency') || '0', 10) || 0; } catch { /* ignore */ }
+offsetMs = parseInt(store.get('latency') || '0', 10) || 0;
 clock.userOffset = offsetMs / 1000;
 function nudgeLatency(deltaMs) {
   offsetMs = Math.max(-200, Math.min(400, offsetMs + deltaMs));
   clock.userOffset = offsetMs / 1000;
-  try { localStorage.setItem('skyshark.latency', String(offsetMs)); } catch { /* ignore */ }
+  store.set('latency', String(offsetMs));
   hud.flash(`AUDIO OFFSET ${offsetMs > 0 ? '+' : ''}${offsetMs} ms`);
 }
 
