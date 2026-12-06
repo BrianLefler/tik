@@ -55,6 +55,7 @@
   <div class="panel small">
     <h2 id="dead-title">DEVOURED</h2>
     <div id="dead-sub">The storm takes you back to where you began.</div>
+    <div id="dead-timing" class="tm"></div>
   </div>
 </div>
 
@@ -63,6 +64,8 @@
     <div class="eyebrow">tik · stage one complete</div>
     <h1>SATED</h1>
     <div id="win-stats" class="stats"></div>
+    <div class="eyebrow">your timing</div>
+    <div id="win-timing" class="tm"></div>
     <div class="row">
       <button id="btn-again" class="pill big">DIVE AGAIN (NEW STORMS)</button>
     </div>
@@ -94,8 +97,14 @@
     <input type="range" id="rng-rise" min="0" max="1.5" step="0.05" value="0.5" />
     <div class="row-hint">How fast the tempo climbs while you play cleanly (capped at 170 BPM). 0 keeps it steady.</div>
     <div class="row-label">Audio offset <span id="val-latency">0 ms</span> <small>([ / ])</small></div>
-    <input type="range" id="rng-latency" min="-200" max="400" step="10" value="0" />
-    <div class="row-hint">If the beat feels late (Bluetooth headphones), raise this until moves land on what you hear.</div>
+    <input type="range" id="rng-latency" min="-200" max="400" step="5" value="0" />
+    <div class="row-hint">Positive = judge later: the game expects the beat later than it is scheduled. Raise it if your presses land late (Bluetooth headphones need +150 ms or more), lower it if they land early. The Timing section below suggests a value.</div>
+    <div class="row-label">Timing</div>
+    <div class="row-hint">Every press, measured from the nearest beat as judged (negative = early, positive = late). The window is shaded, perfect is the darker middle, the dashed line is your median.</div>
+    <div class="tm-head">This run</div>
+    <div id="timing-run" class="tm"></div>
+    <div class="tm-head">All runs <button id="btn-timing-reset" class="pill">RESET</button></div>
+    <div id="timing-all" class="tm"></div>
     <div class="row-hint ios-only">iPhone/iPad: if there is no sound, check the ring/silent switch and volume, then tap once more.</div>
   </div>
 </div>

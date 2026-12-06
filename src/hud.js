@@ -53,6 +53,7 @@ export class HUD {
         case 'jumpEnter': this.tut.jumpHint = true; break;
         case 'launch': this.tut.jumped = true; break;
         case 'death': {
+          if (this.timing) { const t = this.timing(); this.showTiming('dead-timing', t.stats, t.offsetMs, null, true); }
           const t = { blowfish: ['BLOWN UP', 'A blowfish. Red means death.'], predator: ['DEVOURED', 'A bigger shark. Red means death.'], starved: ['STARVED', 'Keep eating — the meter drains slowly.'] }[e.cause] || ['LOST', ''];
           this.el.deadTitle.textContent = t[0];
           this.el.deadSub.textContent = t[1] + ' Back to the first storm…';
@@ -67,7 +68,60 @@ export class HUD {
     }
   }
 
+  /**
+   * Timing summary: counts, early / late split, mean and median offset, a strip
+   * plot of every press across the beat with the window marked, and (12+ presses,
+   * median > 15 ms off) a one-tap offset fix. `compact`: strip and one line only.
+   */
+  showTiming(id, st, offsetMs, onShift, compact = false) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!st.n) { el.innerHTML = '<div class="tm-empty">No presses recorded yet.</div>'; return; }
+    const W = 300, H = 46, x = (f) => ((f + 0.5) * W).toFixed(1);
+    const w = st.win, pw = w * 0.4;
+    let dots = '';
+    st.offs.forEach((f, i) => {
+      const y = 8 + ((i * 7919) % 29);
+      const hit = Math.abs(f) <= w;
+      dots += `<circle cx="${x(Math.max(-0.5, Math.min(0.5, f)))}" cy="${y}" r="2.2" fill="${hit ? '#7fe6f5' : '#ff8a5c'}" opacity="0.8"/>`;
+    });
+    const maxH = Math.max(1, ...st.hist);
+    const bw = W / st.hist.length;
+    const bars = st.hist.map((h, i) => `<rect x="${(i * bw).toFixed(1)}" y="${(H - 2 - (h / maxH) * 12).toFixed(1)}" width="${(bw - 1).toFixed(1)}" height="${((h / maxH) * 12).toFixed(1)}" fill="#e8dcc4" opacity="0.35"/>`).join('');
+    const medF = st.offs.length ? [...st.offs].sort((a, b) => a - b)[st.offs.length >> 1] : 0;
+    const svg = `<svg class="tm-strip" viewBox="0 0 ${W} ${H + 12}" preserveAspectRatio="none">
+      <rect x="${x(-w)}" y="2" width="${(2 * w * W).toFixed(1)}" height="${H - 2}" fill="#7fe6f5" opacity="0.10"/>
+      <rect x="${x(-pw)}" y="2" width="${(2 * pw * W).toFixed(1)}" height="${H - 2}" fill="#7fe6f5" opacity="0.14"/>
+      ${bars}
+      <line x1="${x(0)}" x2="${x(0)}" y1="0" y2="${H}" stroke="#fff" stroke-width="1" opacity="0.7"/>
+      <line x1="${x(medF)}" x2="${x(medF)}" y1="0" y2="${H}" stroke="#ffd36a" stroke-width="1.5" stroke-dasharray="3 2"/>
+      ${dots}
+      <text x="2" y="${H + 10}" font-size="9" fill="#a99">← early</text>
+      <text x="${W / 2}" y="${H + 10}" font-size="9" fill="#a99" text-anchor="middle">beat</text>
+      <text x="${W - 2}" y="${H + 10}" font-size="9" fill="#a99" text-anchor="end">late →</text>
+    </svg>`;
+    const ms = (v) => (v > 0 ? '+' : '') + v + ' ms';
+    const line = `${st.n} presses · ${st.hits} on the beat · ${st.offbeat} off · median ${ms(st.medianMs)}`;
+    if (compact) { el.innerHTML = svg + `<div class="tm-line">${line}</div>`; return; }
+    const rows = [
+      ['PRESSES', `${st.n} (${st.hits} on the beat, ${st.offbeat} off)`],
+      ['EARLY / LATE', `${st.early}% / ${st.late}%`],
+      ['NEAR MISSES', st.near.n ? `${st.near.n}: ${st.near.early}% early, ${st.near.late}% late` : 'none'],
+      ['MEAN / MEDIAN', `${ms(st.meanMs)} / ${ms(st.medianMs)}`],
+      ['UNCOMPENSATED', `median ${ms(st.rawMedianMs)}`],
+    ];
+    let html = svg + `<div class="stats tm-stats">${rows.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join('')}</div>`;
+    if (st.suggestMs && onShift) {
+      const n = Math.abs(st.suggestMs);
+      html += `<div class="tm-suggest">Your presses land ~${n} ms ${st.suggestMs > 0 ? 'late' : 'early'}. <button class="pill tm-fix">SHIFT TIMING ${st.suggestMs > 0 ? '+' : '−'}${n} ms</button></div>`;
+    }
+    el.innerHTML = html;
+    const b = el.querySelector('.tm-fix');
+    if (b) b.addEventListener('pointerdown', (e) => { e.stopPropagation(); onShift(st.suggestMs); if (this.timing) { const t = this.timing(); this.showTiming(id, t.stats, t.offsetMs, t.onShift); } });
+  }
+
   showWin(s) {
+    if (this.timing) { const t = this.timing(); this.showTiming('win-timing', t.stats, t.offsetMs, t.onShift); }
     const mm = Math.floor(s.seconds / 60), ss = Math.floor(s.seconds % 60).toString().padStart(2, '0');
     const rows = [
       ['TIME', `${mm}:${ss}`], ['BEATS', s.beats], ['BEST COMBO', s.bestCombo], ['STORMS VISITED', s.storms],
@@ -75,9 +129,10 @@ export class HUD {
     ];
     this.el.winStats.innerHTML = rows.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join('');
     this.el.win.classList.remove('hidden');
+    this.el.hud.classList.add('hidden');
     this.el.hint.classList.remove('show');
   }
-  hideWin() { this.el.win.classList.add('hidden'); }
+  hideWin() { this.el.win.classList.add('hidden'); this.el.hud.classList.remove('hidden'); }
 
   update(sim) {
     const bpm = Math.round(sim.effBpm);

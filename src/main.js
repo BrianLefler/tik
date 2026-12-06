@@ -5,6 +5,7 @@ import { BeatClock } from './clock.js';
 import { Music } from './audio.js';
 import { Renderer } from './render/renderer.js';
 import { HUD } from './hud.js';
+import { timingEntry, timingStats, TIMING_KEEP } from './timing.js';
 
 const params = new URLSearchParams(location.search);
 const opt = {
@@ -50,6 +51,7 @@ let music = null;
 let playing = false;
 let lastBeat = 0;
 let lastFrame = performance.now();
+let frameAvg = 1 / 60;
 
 // ---------------------------------------------------------------- settings
 const CAMS = ['forward', 'orbit', 'fixed'];
@@ -118,7 +120,7 @@ rngRise.addEventListener('input', () => { settings.rise = num(rngRise.value, 0, 
 for (const r of [rngSpeed, rngPrep, rngRise, rngWin, rngLat]) r.addEventListener('change', () => r.blur());
 const settingsEl = document.getElementById('settings');
 setInterval(() => { if (!settingsEl.classList.contains('hidden')) showWindow(); }, 500); // the tempo moves
-function showSettings(v) { settingsEl.classList.toggle('hidden', !v); if (v) showWindow(); }
+function showSettings(v) { settingsEl.classList.toggle('hidden', !v); if (v) { showWindow(); refreshTiming(); } }
 for (const id of ['btn-settings', 'btn-settings-title']) {
   document.getElementById(id).addEventListener('pointerdown', (e) => { e.stopPropagation(); showSettings(true); });
 }
@@ -186,6 +188,7 @@ function newRun() {
   renderer.clearModels();
   renderer.cam.init = false;
   hud.hideWin();
+  timing.run = [];
   hud.tut = { moved: true, ate: true, jumpHint: true, jumped: true, startBeat: null };
 }
 document.getElementById('btn-again').addEventListener('pointerdown', (e) => { e.stopPropagation(); newRun(); });
@@ -196,19 +199,65 @@ function syncSim() {
   const b = clock.beatAt(clock.heardTime());
   if (b > sim.beat) advance(b);
 }
-function move(dir) {
+/**
+ * A press is judged at the moment it happened (the event's timeStamp, mapped to
+ * the audio clock), not when the handler finally runs: main-thread delay would
+ * otherwise make every press read late.
+ */
+function pressTime(ts) {
+  const now = performance.now();
+  return Number.isFinite(ts) && ts > 0 && ts <= now + 5 && now - ts < 1000 ? ts : now;
+}
+function move(dir, ts) {
   if (!playing) { start(); return; }
   if (bot) return;
+  const t = pressTime(ts);
+  clock.sample();
+  const heard = clock.heardAtPerf(t);
+  const beatT = clock.beatAt(heard);
+  const rawT = clock.beatAt(clock.clockAtPerf(t)); // no latency compensation, no offset
   syncSim();
-  sim.input(dir);
+  const j = sim.input(dir, beatT);
+  if (j) recordTiming(j.off, rawT - Math.round(rawT), clock.spbAt(heard), sim.windowBeats(), j.ok);
 }
+
+// ---------------------------------------------------------------- timing analytics
+const timing = { run: [], all: [] };
+try { timing.all = JSON.parse(store.get('timing') || '[]'); } catch { timing.all = []; }
+function recordTiming(off, raw, spb, win, ok) {
+  const e = timingEntry({ off, raw, spb, win, ok, offsetMs });
+  timing.run.push(e);
+  timing.all.push(e);
+  if (timing.all.length > TIMING_KEEP) timing.all.splice(0, timing.all.length - TIMING_KEEP);
+  saveTiming();
+}
+let saveT = 0;
+function saveTiming() {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => store.set('timing', JSON.stringify(timing.all)), 400);
+}
+function applyTimingShift(ms) {
+  nudgeLatency(ms);
+  refreshTiming();
+}
+hud.timing = () => ({ stats: timingStats(timing.run, offsetMs), offsetMs, onShift: applyTimingShift });
+function refreshTiming() {
+  hud.showTiming('timing-run', timingStats(timing.run, offsetMs), offsetMs, applyTimingShift);
+  hud.showTiming('timing-all', timingStats(timing.all, offsetMs), offsetMs, applyTimingShift);
+}
+document.getElementById('btn-timing-reset').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  timing.all = []; timing.run = [];
+  store.set('timing', '[]');
+  refreshTiming();
+});
 // audio unlock (iOS Safari needs it inside a real gesture; also recovers an "interrupted" context)
 for (const ev of ['pointerdown', 'touchend', 'keydown']) window.addEventListener(ev, () => { if (music) music.unlock(); }, { passive: true, capture: true });
 // no long-press menus or gesture zoom on phones
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('gesturestart', (e) => e.preventDefault());
 document.addEventListener('dblclick', (e) => e.preventDefault());
-if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) document.body.classList.add('ios');
+if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) { document.body.classList.add('ios'); clock.ios = true; }
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat || e.metaKey || e.ctrlKey) return;
@@ -223,17 +272,17 @@ window.addEventListener('keydown', (e) => {
   if (!playing) { start(); return; }
   if (sim.state === 'won' && (k === 'Enter' || k === ' ')) { newRun(); return; }
   const fwd = renderer.camMode === 'forward';
-  if (['ArrowUp', 'w', 'W'].includes(k)) { e.preventDefault(); move(1); }
-  else if (['ArrowDown', 's', 'S'].includes(k)) { e.preventDefault(); move(-1); }
-  else if (['ArrowRight', 'd', 'D'].includes(k)) { e.preventDefault(); move(fwd ? renderer.sideToDir(1, sim) : 1); }
-  else if (['ArrowLeft', 'a', 'A'].includes(k)) { e.preventDefault(); move(fwd ? renderer.sideToDir(-1, sim) : -1); }
+  if (['ArrowUp', 'w', 'W'].includes(k)) { e.preventDefault(); move(1, e.timeStamp); }
+  else if (['ArrowDown', 's', 'S'].includes(k)) { e.preventDefault(); move(-1, e.timeStamp); }
+  else if (['ArrowRight', 'd', 'D'].includes(k)) { e.preventDefault(); move(fwd ? renderer.sideToDir(1, sim) : 1, e.timeStamp); }
+  else if (['ArrowLeft', 'a', 'A'].includes(k)) { e.preventDefault(); move(fwd ? renderer.sideToDir(-1, sim) : -1, e.timeStamp); }
 });
 window.addEventListener('pointerdown', (e) => {
   if (e.target.closest && e.target.closest('button, input, #settings')) return;
   if (!playing) { start(); return; }
   if (sim.state === 'won') return;
-  if (renderer.camMode === 'forward') move(renderer.sideToDir(e.clientX < window.innerWidth / 2 ? -1 : 1, sim));
-  else move(e.clientY < window.innerHeight / 2 ? 1 : -1);
+  if (renderer.camMode === 'forward') move(renderer.sideToDir(e.clientX < window.innerWidth / 2 ? -1 : 1, sim), e.timeStamp);
+  else move(e.clientY < window.innerHeight / 2 ? 1 : -1, e.timeStamp);
 }, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (!playing) return;
@@ -262,7 +311,10 @@ function frame(now) {
   let beat = sim.beat;
   if (playing) {
     clock.pump();
-    const target = clock.beatAt(clock.heardTime());
+    // the world runs one frame ahead of the heard beat: a frame reaches the screen about one
+    // refresh after it is drawn, so the beat pulse peaks as the kick is heard
+    frameAvg += (Math.min(0.034, Math.max(0.008, dt)) - frameAvg) * 0.05;
+    const target = clock.beatAt(clock.heardTime() + frameAvg);
     if (target > sim.beat) {
       const before = sim.beat;
       advance(target);

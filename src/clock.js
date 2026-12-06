@@ -18,6 +18,9 @@ export class BeatClock {
     this.pausedAt = null;
     this.userOffset = 0;      // manual extra output latency (s), e.g. Bluetooth
     this.chainLatency = 0;    // processing delay inside the audio graph (compressor look-ahead)
+    this.samples = [];        // recent [performance ms, audio clock - performance s] pairs
+    this.mapD = null;         // audio clock = performance s + mapD
+    this.ios = false;         // set by main: iOS reports no outputLatency
   }
 
   useAudio(ctx) { this.ctx = ctx; }
@@ -29,16 +32,50 @@ export class BeatClock {
     return performance.now() / 1000 - this.virtualOffset;
   }
 
-  /** output latency in seconds (what you hear lags the scheduling clock) */
+  /**
+   * Output latency in seconds (what you hear lags the scheduling clock).
+   * Safari (iOS and macOS) has no outputLatency, and some browsers report 0:
+   * then a typical measured value stands in rather than 0, which would make
+   * every press read late.
+   */
   latency() {
     if (!this.ctx) return 0;
-    return (this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0) + this.chainLatency;
+    const out = this.ctx.outputLatency > 0 ? this.ctx.outputLatency : this.ios ? 0.03 : 0.015;
+    return out + (this.ctx.baseLatency || 0) + this.chainLatency;
+  }
+
+  /**
+   * Record where the audio clock stands against performance.now(). The audio
+   * clock only moves once per rendered block, so a reading taken at an arbitrary
+   * moment is stale by up to a block: the freshest (largest) offset seen over
+   * the last 2 s is the true relation.
+   */
+  sample(perfMs = performance.now()) {
+    if (!this.ctx) return;
+    this.samples.push([perfMs, this.ctx.currentTime - perfMs / 1000]);
+    while (this.samples.length > 1 && (perfMs - this.samples[0][0] > 2000 || this.samples.length > 240)) this.samples.shift();
+    let d = -Infinity;
+    for (const x of this.samples) d = Math.max(d, x[1]);
+    this.mapD = d;
+  }
+
+  /** scheduling-clock time at a performance.now() / event.timeStamp moment (ms) */
+  clockAtPerf(perfMs) {
+    if (!this.ctx) return this.pausedAt !== null ? this.pausedAt : perfMs / 1000 - this.virtualOffset;
+    if (this.mapD === null) this.sample();
+    return perfMs / 1000 + this.mapD;
+  }
+
+  /** the clock time whose sound reached the ears at that moment */
+  heardAtPerf(perfMs) {
+    return this.clockAtPerf(perfMs) - this.latency() - this.userOffset;
   }
 
   /** clock time of the sound reaching the ears right now */
   heardTime() {
-    if (!this.ctx) return this.now();
-    return this.ctx.currentTime - this.latency() - this.userOffset;
+    const t = performance.now();
+    this.sample(t);
+    return this.heardAtPerf(t);
   }
 
   start(bpmFn, onStep) {

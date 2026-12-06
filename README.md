@@ -33,12 +33,20 @@ control, and a change is only clean **on the beat**.
 | Settings (camera, off-beat moves, beat window, game speed, launch-prep speed, tempo rise, audio offset, timing) | Esc | ⚙ button |
 | Mute | M | SOUND button |
 | Next song | N | — |
-| Audio offset ±10 ms (if the beat feels late, e.g. Bluetooth) | [ / ] | — |
+| Audio offset ±10 ms (positive = judge later; if your presses land late, e.g. Bluetooth) | [ / ] | settings slider |
 
 - A press counts as **on the beat** within the **beat window**: by default ±34% of a beat each side
   (at 84 BPM that is ±243 ms), never tighter than ±90 ms. The **Beat window** setting runs from ±10% to
   ±50% (50% = every press counts) and shows the window in ms at the current tempo. The inner 40% of the
   window is a **perfect** (a stronger surge).
+- **Timing.** Every press is judged at the moment it happened (the input event's timestamp, mapped to
+  the audio clock), against the beat as you *hear* it: the audio clock minus the output latency (a
+  typical 30 ms on iPhone/iPad and 15 ms elsewhere when the browser does not report it), the compressor's
+  6 ms look-ahead and your **Audio offset** (positive = judge later). The world's beat pulse is drawn one
+  frame ahead so it peaks as the kick is heard. The win and death screens, and the **Timing** section of the
+  settings (this run and all runs, with a reset), show every press across the beat with the window
+  marked, early / late shares, near misses and the mean and median offset. With 12+ presses and a
+  median more than 15 ms off, a one-tap button shifts the audio offset by that much.
 - An **on-beat** move glides you quickly to the next stream and builds your combo. What an **off-beat**
   move does is a setting (**Off-beat moves**):
   - **Slow** (default): the move still happens, but slowly. The shark labours across for two whole beats
@@ -176,6 +184,8 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 - safe arrival: across 40 seeds and many launch angles, no death in the first 6 beats after landing with
   no input; no creature is moved by an arrival; the approach curve ends in the outer lane along its flow
 - juvenile chases and predator evasion
+- input timing (`test/timing.test.js`): event timestamps map onto the audio clock (not handler time),
+  latency and offset compensation, the Safari latency fallback, and the timing statistics and suggestion
 - the soundtrack data (`test/songs.test.js`): every song is complete and in key, the form has its five
   sections, every reachable tempo has at least two songs, and song choice avoids repeats
 - whole games: a perfect bot and a sloppy one must both win stage one at 2×, with smoke runs at 0.5× and 4×
