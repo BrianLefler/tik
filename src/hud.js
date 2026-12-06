@@ -29,7 +29,18 @@ export class HUD {
     this._noticeT = setTimeout(() => el.classList.remove('show'), 1400);
   }
 
-  showTitle(v) { this.el.title.classList.toggle('hidden', !v); this.el.hud.classList.toggle('hidden', v); }
+  /** the song name, briefly, at the top-right edge */
+  showTrack(name) {
+    let el = document.getElementById('track');
+    if (!el) { el = document.createElement('div'); el.id = 'track'; document.body.appendChild(el); }
+    el.innerHTML = '<small>now playing</small>';
+    el.appendChild(document.createTextNode(name));
+    el.classList.add('show');
+    clearTimeout(this._trackT);
+    this._trackT = setTimeout(() => el.classList.remove('show'), 4500);
+  }
+
+    showTitle(v) { this.el.title.classList.toggle('hidden', !v); this.el.hud.classList.toggle('hidden', v); }
 
   handleEvents(events, sim, project) {
     for (const e of events) {

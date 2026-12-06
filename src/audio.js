@@ -1,293 +1,707 @@
-// Procedural music + sound effects with WebAudio. No audio assets.
-// The BeatClock calls onStep() for every 16th note slightly ahead of time.
+// Procedural soundtrack and sound effects with WebAudio (no audio assets).
+// The BeatClock calls onStep() for every 16th note slightly ahead of time; the
+// songs (src/songs.js) are sequenced from that grid, so the music is the beat.
+//
+// Signal flow:
+//   drums ─────────────────────────────┐
+//   bass/pad/arp/lead → duck (sidechain) → tone LP ─┤→ songGain → tape LP → flight HP → master
+//   reverb (generated IR) / tempo-synced delay ─────┘
+//   sfx ───────────────────────────────────────────────────────────────────────────→ master
+//   master → compressor → makeup → soft limiter → out (mute) → destination
+import { SONGS, FORM_START, sectionAt, chordAt, chordMidis, degMidi, pickSong, inRange } from './songs.js';
 
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const hash = (n) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
 
-// D minor: Dm9 – Bbmaj7 – Gm9 – Asus4/A  (2 bars each, 32-beat loop)
-const CHORDS = [
-  { root: 50, tones: [0, 3, 7, 10, 14] },
-  { root: 46, tones: [0, 4, 7, 11, 14] },
-  { root: 43, tones: [0, 3, 7, 10, 14] },
-  { root: 45, tones: [0, 5, 7, 10, 13] },
-];
-const ARP_PATTERN = [0, 2, 1, 3, 2, 4, 3, 1, 0, 2, 4, 3, 1, 2, 3, 4];
-const LEAD = [14, null, 12, null, 10, null, 7, 10, null, null, 12, null, 14, 15, 14, null];
+/** soft limiter transfer curve. Input is pre-scaled by 0.5, so the curve covers +-2. */
+function limiterCurve() {
+  const n = 4096, curve = new Float32Array(n);
+  const knee = 0.6, ceil = 0.95, span = ceil - knee;
+  for (let i = 0; i < n; i++) {
+    const v = ((i / (n - 1)) * 2 - 1) * 2;
+    const a = Math.abs(v);
+    curve[i] = Math.sign(v) * (a <= knee ? a : knee + span * Math.tanh((a - knee) / span));
+  }
+  return curve;
+}
+function driveCurve(k) {
+  const n = 2048, c = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.tanh(x * (1 + 4 * k)) / Math.tanh(1 + 4 * k); }
+  return c;
+}
 
 export class Music {
-  constructor(ctx) {
+  /**
+   * @param ctx AudioContext or OfflineAudioContext
+   * @param opts.track pin a song (index, 0-based) for testing; automatic changes stop
+   * @param opts.onTrack (name, index) => void, called when a song starts
+   */
+  constructor(ctx, opts = {}) {
     this.ctx = ctx;
     const c = ctx;
-    this.master = c.createGain();
-    this.master.gain.value = 0.85;
-    const comp = c.createDynamicsCompressor();
-    comp.threshold.value = -14; comp.knee.value = 8; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.18;
-    this.master.connect(comp).connect(c.destination);
+    this.live = 0;    // sources currently scheduled or playing (leak check)
+    this.chainLatency = 0.006; // the master compressor's look-ahead: the clock adds it to the output latency
+    this.made = 0;
+    this.onTrack = opts.onTrack || null;
 
-    // music bus -> "tape" lowpass (for flounder) -> master
-    this.tape = c.createBiquadFilter();
-    this.tape.type = 'lowpass'; this.tape.frequency.value = 18000; this.tape.Q.value = 0.9;
-    this.tape.connect(this.master);
-    this.music = c.createGain(); this.music.gain.value = 0.9;
-    this.music.connect(this.tape);
-    // sidechained bus (pads, bass, arp duck under the kick)
-    this.duck = c.createGain();
-    this.duck.connect(this.music);
-    this.sfx = c.createGain(); this.sfx.gain.value = 0.9;
-    this.sfx.connect(this.master);
+    // ---- master chain
+    this.out = c.createGain(); this.out.gain.value = 1;
+    this.master = c.createGain(); this.master.gain.value = 0.32;
+    this.comp = c.createDynamicsCompressor();
+    this.comp.threshold.value = -16; this.comp.knee.value = 10; this.comp.ratio.value = 3;
+    this.comp.attack.value = 0.006; this.comp.release.value = 0.2;
+    this.makeup = c.createGain(); this.makeup.gain.value = 1.5;
+    this.limPre = c.createGain(); this.limPre.gain.value = 0.5;
+    this.limiter = c.createWaveShaper(); this.limiter.curve = limiterCurve(); // no oversampling: it adds latency and overshoot
+    this.master.connect(this.comp).connect(this.makeup).connect(this.limPre).connect(this.limiter).connect(this.out).connect(c.destination);
 
-    // reverb
+    // ---- music buses
+    this.flightHP = c.createBiquadFilter(); this.flightHP.type = 'highpass'; this.flightHP.frequency.value = 20; this.flightHP.Q.value = 0.7;
+    this.flightHP.connect(this.master);
+    this.tape = c.createBiquadFilter(); this.tape.type = 'lowpass'; this.tape.frequency.value = 18000; this.tape.Q.value = 0.9;
+    this.tape.connect(this.flightHP);
+    this.songGain = c.createGain(); this.songGain.connect(this.tape);
+    this.musicGain = c.createGain(); this.musicGain.connect(this.songGain); // death fade
+    this.drums = c.createGain(); this.drums.gain.value = 0.9; this.drums.connect(this.musicGain);
+    this.toneLP = c.createBiquadFilter(); this.toneLP.type = 'lowpass'; this.toneLP.frequency.value = 18000; this.toneLP.Q.value = 0.8;
+    this.toneLP.connect(this.musicGain);
+    this.duck = c.createGain(); this.duck.connect(this.toneLP);
+    this.sfx = c.createGain(); this.sfx.gain.value = 0.8; this.sfx.connect(this.master);
+    // kick: shared drive stage
+    this.kickBus = c.createGain(); this.kickDrive = c.createWaveShaper(); this.kickDrive.curve = driveCurve(0.3);
+    this.kickBus.connect(this.kickDrive).connect(this.drums);
+
+    // reverb: generated, damped stereo impulse
     this.reverb = c.createConvolver();
-    this.reverb.buffer = this.makeIR(3.2);
-    this.revSend = c.createGain(); this.revSend.gain.value = 0.55;
-    this.revSend.connect(this.reverb).connect(this.music);
-    // dotted-8th delay for the arp
-    this.delay = c.createDelay(2);
-    this.delayFb = c.createGain(); this.delayFb.gain.value = 0.38;
-    this.delayTone = c.createBiquadFilter(); this.delayTone.type = 'lowpass'; this.delayTone.frequency.value = 2600;
+    this.reverb.buffer = this.makeIR(2.8);
+    this.revSend = c.createGain(); this.revSend.gain.value = 0.5;
+    this.revRet = c.createGain(); this.revRet.gain.value = 0.55;
+    this.revSend.connect(this.reverb).connect(this.revRet).connect(this.toneLP);
+    // tempo-synced delay with filtered feedback, ducked by the kick
+    this.delay = c.createDelay(2.5); this.delay.delayTime.value = 0.5;
+    this.delayFb = c.createGain(); this.delayFb.gain.value = 0.35;
+    this.delayTone = c.createBiquadFilter(); this.delayTone.type = 'bandpass'; this.delayTone.frequency.value = 1600; this.delayTone.Q.value = 0.5;
     this.delay.connect(this.delayTone).connect(this.delayFb).connect(this.delay);
     this.delayTone.connect(this.duck);
-    this.delaySend = c.createGain(); this.delaySend.gain.value = 0.35;
+    this.delaySend = c.createGain(); this.delaySend.gain.value = 0.3;
     this.delaySend.connect(this.delay);
 
     this.noise = this.makeNoise();
-    this.bpm = 84;
+    this.pulse = {
+      w12: this.makePulse(0.125), w25: this.makePulse(0.25),
+    };
+    this.bpm = 84; this.spb = 60 / 84;
+    this.mode = 'stream';
     this.wowUntil = 0; this.wowStart = 0;
-    this.padVoices = [];
     this.muted = false;
+    this.dead = false;
+    this.stepTimes = [];
+    this.eatRun = 0; this.lastEatBeat = -99;
+
+    // ---- song state
+    this.pinned = Number.isInteger(opts.track) && opts.track >= 0 && opts.track < SONGS.length;
+    this.songIdx = this.pinned ? opts.track : pickSong(84, -1, []);
+    this.recent = [this.songIdx];
+    this.bar0 = 0;          // global bar where song bar 0 sits
+    this.pending = null;    // {idx, at (global bar), start (song bar)}
+    this.manual = false;    // N key chose this song: hold it until the next landing
+    this.curBar = 0; this.curS16 = 0;
+    this.started = false;
+    this.applySong(this.ctx.currentTime);
   }
 
+  get song() { return SONGS[this.songIdx]; }
+  get trackName() { return this.song.name; }
+
   makeNoise() {
-    const len = this.ctx.sampleRate * 1.5;
+    const len = this.ctx.sampleRate * 2;
     const b = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const d = b.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    let seed = 12345;
+    for (let i = 0; i < len; i++) { seed = (seed * 1664525 + 1013904223) >>> 0; d[i] = seed / 2147483648 - 1; }
     return b;
   }
   makeIR(sec) {
-    const sr = this.ctx.sampleRate, len = Math.floor(sr * sec);
+    const sr = this.ctx.sampleRate, len = Math.floor(sr * sec), pre = Math.floor(sr * 0.018);
     const b = this.ctx.createBuffer(2, len, sr);
+    let seed = 987;
     for (let ch = 0; ch < 2; ch++) {
       const d = b.getChannelData(ch);
-      for (let i = 0; i < len; i++) {
-        const t = i / len;
-        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 2.6) * (i < sr * 0.01 ? i / (sr * 0.01) : 1);
+      let lp = 0;
+      for (let i = pre; i < len; i++) {
+        const t = (i - pre) / (len - pre);
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const n = seed / 2147483648 - 1;
+        const k = 0.75 - 0.6 * t;               // darker as it decays (air damping)
+        lp += k * (n - lp);
+        const early = i < pre + sr * 0.08 && (i % Math.floor(sr * (0.011 + ch * 0.003))) < 3 ? 0.6 : 0;
+        d[i] = (lp * 1.6 + early) * Math.pow(1 - t, 2.4) * Math.min(1, (i - pre) / (sr * 0.006));
       }
     }
     return b;
   }
+  makePulse(duty) {
+    const N = 48, re = new Float32Array(N), im = new Float32Array(N);
+    for (let n = 1; n < N; n++) {
+      re[n] = Math.sin(2 * Math.PI * n * duty) / (n * Math.PI);
+      im[n] = (1 - Math.cos(2 * Math.PI * n * duty)) / (n * Math.PI);
+    }
+    return this.ctx.createPeriodicWave(re, im);
+  }
 
   setMuted(m) {
     this.muted = m;
-    this.master.gain.setTargetAtTime(m ? 0 : 0.85, this.ctx.currentTime, 0.05);
+    this.out.gain.setTargetAtTime(m ? 0 : 1, this.ctx.currentTime, 0.05);
   }
 
-  // current "wow" pitch offset for notes starting at time t (tape slowdown)
+  /** tape slowdown: pitch offset (cents) for notes starting at time t */
   detuneAt(t) {
     if (t >= this.wowUntil) return 0;
     const k = (this.wowUntil - t) / (this.wowUntil - this.wowStart);
     return -500 * k * k;
   }
 
-  // ------------------------------------------------------------ instruments
-  noiseSrc(t, dur) {
+  // ------------------------------------------------------------ node helpers
+  run(src, t0, t1) {
+    this.live++; this.made++;
+    src.onended = () => { this.live--; src.disconnect(); };
+    src.start(t0); src.stop(t1);
+    return src;
+  }
+  osc(type, f, t, t1, dest, detune = 0) {
+    const o = this.ctx.createOscillator();
+    if (typeof type === 'string') o.type = type; else o.setPeriodicWave(type);
+    o.frequency.value = f; o.detune.value = this.detuneAt(t) + detune;
+    o.connect(dest);
+    return this.run(o, t, t1);
+  }
+  noiseSrc(t, dur, dest) {
     const s = this.ctx.createBufferSource();
     s.buffer = this.noise;
-    s.start(t, Math.random() * 0.5, dur + 0.05);
+    s.connect(dest);
+    this.live++; this.made++;
+    s.onended = () => { this.live--; s.disconnect(); };
+    s.start(t, hash(t * 1000) * 1.2, dur + 0.05);
     return s;
   }
-
-  kick(t, vel = 1) {
-    const c = this.ctx;
-    const o = c.createOscillator();
-    const g = c.createGain();
-    o.type = 'sine';
-    const d = Math.pow(2, this.detuneAt(t) / 1200);
-    o.frequency.setValueAtTime(150 * d, t);
-    o.frequency.exponentialRampToValueAtTime(44 * d, t + 0.11);
-    o.frequency.exponentialRampToValueAtTime(36 * d, t + 0.4);
+  gain(v = 0) { const g = this.ctx.createGain(); g.gain.value = v; return g; }
+  filt(type, f, q = 0.7) { const b = this.ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; }
+  /** percussive envelope on a new gain node */
+  perc(t, peak, decay, attack = 0.003) {
+    const g = this.gain(0);
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(1.0 * vel, t + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
-    o.connect(g).connect(this.music);
-    o.start(t); o.stop(t + 0.45);
-    // click
-    const n = this.noiseSrc(t, 0.02);
-    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500;
-    const ng = c.createGain();
-    ng.gain.setValueAtTime(0.25 * vel, t); ng.gain.exponentialRampToValueAtTime(0.001, t + 0.02);
-    n.connect(hp).connect(ng).connect(this.music);
-    // sidechain duck
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+    return g;
+  }
+  /** sustained envelope (attack, hold to dur, release) */
+  adsr(t, peak, dur, a = 0.005, r = 0.08) {
+    const g = this.gain(0);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(peak, t + a);
+    g.gain.setValueAtTime(peak, t + Math.max(a, dur));
+    g.gain.linearRampToValueAtTime(0, t + Math.max(a, dur) + r);
+    return g;
+  }
+  pan(dest, p) {
+    if (!this.ctx.createStereoPanner) return dest;
+    const sp = this.ctx.createStereoPanner(); sp.pan.value = p; sp.connect(dest); return sp;
+  }
+
+  // ------------------------------------------------------------ drums
+  kick(t, vel = 1) {
+    const k = this.song.kit.kick;
+    const d = Math.pow(2, this.detuneAt(t) / 1200);
+    // body: pitch-swept sine
+    const o = this.ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(k.f0 * d, t);
+    o.frequency.exponentialRampToValueAtTime(k.f1 * 1.15 * d, t + 0.06);
+    o.frequency.exponentialRampToValueAtTime(k.f1 * d, t + k.decay);
+    const g = this.perc(t, 0.6 * vel, k.decay, 0.002);
+    o.connect(g).connect(this.kickBus);
+    this.run(o, t, t + k.decay + 0.05);
+    // sub tail layer
+    if (k.sub > 0) {
+      const sg = this.perc(t + 0.01, 0.35 * k.sub * vel, k.decay * 1.3, 0.02);
+      sg.connect(this.drums);
+      this.osc('sine', k.f1 * d, t, t + k.decay * 1.4 + 0.05, sg);
+    }
+    // click/beater layer
+    const cg = this.perc(t, k.click * vel, 0.018, 0.001);
+    const hp = this.filt('highpass', 2800, 0.7);
+    this.noiseSrc(t, 0.03, hp); hp.connect(cg).connect(this.drums);
+    // sidechain: everything melodic breathes with the kick
     const dg = this.duck.gain;
     dg.cancelScheduledValues(t);
-    dg.setValueAtTime(0.3, t);
-    dg.linearRampToValueAtTime(1.0, t + Math.min(0.32, this.spb * 0.6));
+    dg.setValueAtTime(0.32, t);
+    dg.linearRampToValueAtTime(1, t + Math.min(0.3, this.spb * 0.55));
   }
-
-  hat(t, vel = 0.2, open = false) {
-    const c = this.ctx;
-    const dur = open ? 0.22 : 0.045;
-    const n = this.noiseSrc(t, dur);
-    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 7500;
-    const bp = c.createBiquadFilter(); bp.type = 'peaking'; bp.frequency.value = 10000; bp.gain.value = 6;
-    const g = c.createGain();
-    g.gain.setValueAtTime(vel, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    n.connect(hp).connect(bp).connect(g).connect(this.music);
-  }
-
-  clap(t, vel = 0.35) {
-    const c = this.ctx;
-    const n = this.noiseSrc(t, 0.25);
-    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 0.9;
-    const g = c.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    for (let i = 0; i < 3; i++) {
-      g.gain.setValueAtTime(vel, t + i * 0.011);
-      g.gain.exponentialRampToValueAtTime(vel * 0.2, t + i * 0.011 + 0.01);
+  snare(t, vel = 1) {
+    const kit = this.song.kit;
+    vel *= kit.snareVel;
+    for (const kind of kit.snare) {
+      if (kind === 'snare') {
+        const bg = this.perc(t, 0.34 * vel, 0.11);
+        const o = this.ctx.createOscillator(); o.type = 'triangle';
+        o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(165, t + 0.08);
+        o.connect(bg).connect(this.drums); this.run(o, t, t + 0.15);
+        const ng = this.perc(t, 0.42 * vel, 0.17);
+        const bp = this.filt('bandpass', 2400, 0.6);
+        this.noiseSrc(t, 0.2, bp); bp.connect(ng); ng.connect(this.drums); ng.connect(this.revSend);
+      } else if (kind === 'clap') {
+        const g = this.gain(0);
+        g.gain.setValueAtTime(0.0001, t);
+        for (let i = 0; i < 3; i++) {
+          g.gain.setValueAtTime(0.5 * vel, t + i * 0.01);
+          g.gain.exponentialRampToValueAtTime(0.08 * vel, t + i * 0.01 + 0.009);
+        }
+        g.gain.setValueAtTime(0.4 * vel, t + 0.031);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+        const bp = this.filt('bandpass', 1300, 0.9);
+        this.noiseSrc(t, 0.22, bp); bp.connect(g);
+        g.connect(this.drums); g.connect(this.revSend);
+      } else if (kind === 'rim') {
+        const g = this.perc(t, 0.3 * vel, 0.04, 0.001);
+        const bp = this.filt('bandpass', 1700, 3);
+        this.osc('square', 820, t, t + 0.06, bp); bp.connect(g).connect(this.drums);
+        g.connect(this.revSend);
+      } else if (kind === 'brush') {
+        const g = this.perc(t, 0.3 * vel, 0.2, 0.012);
+        const lp = this.filt('bandpass', 3500, 0.5);
+        this.noiseSrc(t, 0.25, lp); lp.connect(g).connect(this.drums); g.connect(this.revSend);
+      }
     }
-    g.gain.setValueAtTime(vel * 0.8, t + 0.034);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-    n.connect(bp).connect(g);
-    g.connect(this.music);
-    g.connect(this.revSend);
   }
-
-  bass(t, midi, dur, vel = 0.35, open = 0.4) {
-    const c = this.ctx;
+  hat(t, vel, open = false) {
+    const h = this.song.kit.hat;
+    const dur = open ? 0.24 : 0.04;
+    const g = this.perc(t, 3 * vel * h.vel, dur, 0.001);
+    const hp = this.filt('highpass', h.hp, 0.8);
+    const pk = this.filt('peaking', h.hp * 1.3, 1.5); pk.gain.value = 5;
+    this.noiseSrc(t, dur, hp); hp.connect(pk).connect(g).connect(this.pan(this.drums, open ? -0.15 : 0.22));
+  }
+  tom(t, midi, vel) {
+    const o = this.ctx.createOscillator(); o.type = 'sine';
     const f = mtof(midi);
-    const det = this.detuneAt(t);
-    const o1 = c.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = f; o1.detune.value = det;
-    const o2 = c.createOscillator(); o2.type = 'sine'; o2.frequency.value = f / 2; o2.detune.value = det;
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 6;
-    lp.frequency.setValueAtTime(180 + 1400 * open, t);
-    lp.frequency.exponentialRampToValueAtTime(160, t + dur);
-    const g = c.createGain();
+    o.frequency.setValueAtTime(f * 1.6, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.05);
+    const g = this.perc(t, 0.5 * vel, 0.22);
+    o.connect(g); g.connect(this.drums); g.connect(this.revSend);
+    this.run(o, t, t + 0.3);
+  }
+  crash(t, vel = 0.3) {
+    const g = this.perc(t, vel, 1.8, 0.002);
+    const hp = this.filt('highpass', 5200, 0.6);
+    const bp = this.filt('peaking', 7500, 1); bp.gain.value = 4;
+    this.noiseSrc(t, 2, hp); hp.connect(bp).connect(g);
+    g.connect(this.drums); g.connect(this.revSend);
+  }
+  /** noise riser + rising tone over `dur` (bar transitions, the build, flight) */
+  riser(t, dur, vel = 0.2, dest = this.drums) {
+    const g = this.gain(0);
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vel, t + 0.008);
-    g.gain.setValueAtTime(vel, t + dur * 0.7);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    const g2 = c.createGain(); g2.gain.value = 0.9;
-    o1.connect(lp); o2.connect(g2).connect(g);
-    lp.connect(g).connect(this.duck);
-    o1.start(t); o2.start(t); o1.stop(t + dur + 0.02); o2.stop(t + dur + 0.02);
+    g.gain.exponentialRampToValueAtTime(vel, t + dur * 0.95);
+    g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.04);
+    const bp = this.filt('bandpass', 400, 2.5);
+    bp.frequency.setValueAtTime(350, t); bp.frequency.exponentialRampToValueAtTime(9000, t + dur);
+    this.noiseSrc(t, dur + 0.1, bp); bp.connect(g);
+    const tg = this.gain(0.12);
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(mtof(this.song.tonic - 12), t);
+    o.frequency.exponentialRampToValueAtTime(mtof(this.song.tonic + 24), t + dur);
+    const lp = this.filt('lowpass', 2500, 1);
+    o.connect(lp).connect(tg).connect(g);
+    this.run(o, t, t + dur + 0.05);
+    g.connect(dest); g.connect(this.revSend);
+    return g;
   }
 
-  pad(t, chord, dur, vel = 0.05) {
-    const c = this.ctx;
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.7;
-    lp.frequency.setValueAtTime(500, t);
-    lp.frequency.linearRampToValueAtTime(1300 + this.intensity * 1600, t + dur * 0.5);
-    lp.frequency.linearRampToValueAtTime(600, t + dur);
-    const g = c.createGain();
-    const att = Math.min(1.2, dur * 0.3);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(vel, t + att);
-    g.gain.setValueAtTime(vel, t + dur - 0.05);
-    g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.8);
-    lp.connect(g);
-    g.connect(this.duck); g.connect(this.revSend);
-    const det = this.detuneAt(t);
-    for (const iv of chord.tones.slice(0, 4)) {
-      const m = chord.root + 12 + iv;
-      for (const dt of [-9, 9]) {
-        const o = c.createOscillator(); o.type = 'sawtooth';
-        o.frequency.value = mtof(m); o.detune.value = dt + det;
-        o.connect(lp); o.start(t); o.stop(t + dur + 0.9);
-      }
+  // ------------------------------------------------------------ instruments
+  bass(t, midi, dur, vel = 1, acc = false) {
+    const v = this.song.bass.voice;
+    const f = mtof(midi);
+    const end = t + dur + 0.03;
+    const out = this.adsr(t, 0.28 * vel, dur, 0.004, 0.03);
+    out.connect(this.duck);
+    if (v === 'sub') {
+      this.osc('sine', f, t, end, out);
+      const tg = this.gain(0.35); tg.connect(out);
+      const lp = this.filt('lowpass', 700, 0.7); lp.connect(tg);
+      this.osc('triangle', f * 2, t, end, lp);
+    } else if (v === 'saw') {
+      const lp = this.filt('lowpass', 300, 5);
+      lp.frequency.setValueAtTime(acc ? 1600 : 1000, t); lp.frequency.exponentialRampToValueAtTime(220, t + Math.min(dur, 0.25));
+      const sg = this.gain(0.55); lp.connect(sg).connect(out);
+      this.osc('sawtooth', f, t, end, lp, -6); this.osc('sawtooth', f, t, end, lp, 6);
+      this.osc('sine', f / 2 < 30 ? f : f / 2, t, end, out);
+    } else if (v === 'acid') {
+      const lp = this.filt('lowpass', 300, acc ? 16 : 11);
+      lp.frequency.setValueAtTime(acc ? 2600 : 1200, t); lp.frequency.exponentialRampToValueAtTime(180, t + Math.min(dur * 1.5, 0.2));
+      const sg = this.gain(0.5); lp.connect(sg).connect(out);
+      this.osc('sawtooth', f, t, end, lp);
+      this.osc('sine', f, t, end, this.gainTo(out, 0.5));
+    } else if (v === 'fm') {
+      const mod = this.ctx.createOscillator(); mod.type = 'sine'; mod.frequency.value = f; mod.detune.value = this.detuneAt(t);
+      const mg = this.gain(0);
+      mg.gain.setValueAtTime(f * (acc ? 4 : 2.6), t); mg.gain.exponentialRampToValueAtTime(f * 0.35, t + Math.min(dur, 0.3));
+      mod.connect(mg);
+      const car = this.ctx.createOscillator(); car.type = 'sine'; car.frequency.value = f; car.detune.value = this.detuneAt(t);
+      mg.connect(car.frequency);
+      const lp = this.filt('lowpass', 1800, 0.7); car.connect(lp); lp.connect(this.gainTo(out, 0.8));
+      this.run(mod, t, end); this.run(car, t, end);
+      this.osc('sine', f, t, end, this.gainTo(out, 0.6));
+    } else { // pluck
+      const lp = this.filt('lowpass', 300, 3);
+      lp.frequency.setValueAtTime(2200, t); lp.frequency.exponentialRampToValueAtTime(260, t + 0.18);
+      lp.connect(this.gainTo(out, 0.6));
+      this.osc(this.pulse.w25, f, t, end, lp);
+      this.osc('sine', f, t, end, this.gainTo(out, 0.7));
     }
   }
+  gainTo(dest, v) { const g = this.gain(v); g.connect(dest); return g; }
 
-  pluck(t, midi, vel = 0.12, dur = 0.25, type = 'triangle', delay = true) {
-    const c = this.ctx;
-    const o = c.createOscillator(); o.type = type;
-    o.frequency.value = mtof(midi); o.detune.value = this.detuneAt(t);
-    const o2 = c.createOscillator(); o2.type = 'square';
-    o2.frequency.value = mtof(midi) * 1.002; o2.detune.value = this.detuneAt(t);
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 3;
-    lp.frequency.setValueAtTime(3200, t); lp.frequency.exponentialRampToValueAtTime(500, t + dur);
-    const g = c.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vel, t + 0.005);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    const g2 = c.createGain(); g2.gain.value = 0.3;
-    o.connect(lp); o2.connect(g2).connect(lp);
-    lp.connect(g);
-    g.connect(this.duck);
-    g.connect(this.revSend);
-    if (delay) g.connect(this.delaySend);
-    o.start(t); o2.start(t); o.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
+  pad(t, midis, dur, vel = 1) {
+    const p = this.song.pad;
+    const out = this.gain(0);
+    const a = Math.min(1.2, dur * 0.25);
+    const peak = 0.06 * vel;
+    out.gain.setValueAtTime(0, t);
+    out.gain.linearRampToValueAtTime(peak, t + a);
+    out.gain.setValueAtTime(peak, t + dur - 0.05);
+    out.gain.linearRampToValueAtTime(0, t + dur + 0.7);
+    out.connect(this.duck); out.connect(this.revSend);
+    const end = t + dur + 0.75;
+    const lp = this.filt('lowpass', 600, 0.6);
+    const top = 900 + 2200 * p.bright * (0.5 + 0.5 * this.energy);
+    lp.frequency.setValueAtTime(500, t); lp.frequency.linearRampToValueAtTime(top, t + dur * 0.5); lp.frequency.linearRampToValueAtTime(700, t + dur);
+    lp.connect(out);
+    midis.forEach((m, i) => {
+      const f = mtof(m + 12);
+      const dest = this.pan(lp, (i % 2 ? 0.35 : -0.35));
+      if (p.voice === 'glass') {
+        this.osc('triangle', f, t, end, dest, -4);
+        this.osc('sine', f * 2, t, end, this.gainTo(dest, 0.3), 3);
+      } else {
+        this.osc('sawtooth', f, t, end, dest, -9);
+        this.osc('sawtooth', f, t, end, dest, 9);
+      }
+    });
   }
-
-  bell(t, midi, vel = 0.1, dur = 1.2) {
-    const c = this.ctx;
-    const g = c.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vel, t + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    g.connect(this.sfx); g.connect(this.revSend);
-    for (const [ratio, amp] of [[1, 1], [2.01, 0.4], [3.98, 0.15]]) {
-      const o = c.createOscillator(); o.type = 'sine';
-      o.frequency.value = mtof(midi) * ratio;
-      const a = c.createGain(); a.gain.value = amp;
-      o.connect(a).connect(g); o.start(t); o.stop(t + dur);
+  stab(t, midis, vel = 1) {
+    const g = this.perc(t, 0.07 * vel, 0.16, 0.003);
+    const lp = this.filt('lowpass', 2600, 2);
+    lp.frequency.setValueAtTime(3400, t); lp.frequency.exponentialRampToValueAtTime(700, t + 0.16);
+    lp.connect(g); g.connect(this.duck); g.connect(this.revSend); g.connect(this.delaySend);
+    for (const m of midis.slice(0, 3)) {
+      this.osc('sawtooth', mtof(m + 12), t, t + 0.22, lp, -7);
+      this.osc('sawtooth', mtof(m + 12), t, t + 0.22, lp, 7);
     }
   }
-
-  // ------------------------------------------------------------ sequencer
-  /** called by the BeatClock for every 16th note */
-  onStep(step, t, spb, state) {
-    this.spb = spb;
-    const bpm = state.bpm;
-    this.intensity = Math.max(0, Math.min(1, (bpm - 84) / 70));
-    const s16 = step % 16;          // position in the bar
-    const beatInBar = Math.floor(s16 / 4);
-    const sub = step % 4;
-    const beat = Math.floor(step / 4);
-    const chord = CHORDS[Math.floor(beat / 8) % CHORDS.length];
-    const L = (min) => bpm >= min;
-
-    // kick: every beat (strong beat 1)
-    if (sub === 0) this.kick(t, beatInBar === 0 ? 1 : 0.85);
-    // pad: once per chord (8 beats)
-    if (step % 32 === 0) this.pad(t, chord, spb * 8, 0.045 + 0.02 * this.intensity);
-    // bass
-    const root = chord.root - 12;
-    if (L(112)) {
-      // driving 8ths with octave pops
-      if (sub === 0 || sub === 2) {
-        const oct = sub === 2 && (beatInBar === 1 || beatInBar === 3) ? 12 : 0;
-        this.bass(t, root + oct, spb * 0.45, 0.3, 0.35 + 0.4 * this.intensity);
-      }
+  /** short melodic voice for arps / ear candy */
+  pluck(t, midi, dur, vel, voice) {
+    const f = mtof(midi);
+    const end = t + dur + 0.25;
+    const g = this.perc(t, vel, dur + 0.15, 0.003);
+    g.connect(this.pan(this.duck, hash(midi + t) * 0.8 - 0.4)); g.connect(this.revSend); g.connect(this.delaySend);
+    if (voice === 'bell') {
+      this.fm(t, f, 3.5, 2.2, dur + 0.2, g);
+    } else if (voice === 'pulse') {
+      const lp = this.filt('lowpass', 3000, 1.5);
+      lp.frequency.setValueAtTime(4200, t); lp.frequency.exponentialRampToValueAtTime(900, t + dur + 0.1);
+      lp.connect(g);
+      this.osc(this.pulse.w25, f, t, end, lp);
     } else {
-      if (sub === 2) this.bass(t, root, spb * 0.4, 0.28, 0.25);
-      if (s16 === 0) this.bass(t, root, spb * 0.9, 0.24, 0.15);
-      if (s16 === 14 && beat % 8 === 7) this.bass(t, root + 7, spb * 0.2, 0.22, 0.4);
+      const lp = this.filt('lowpass', 3000, 3);
+      lp.frequency.setValueAtTime(3600, t); lp.frequency.exponentialRampToValueAtTime(500, t + dur + 0.1);
+      lp.connect(g);
+      this.osc('triangle', f, t, end, lp);
+      this.osc('square', f * 1.003, t, end, this.gainTo(lp, 0.25));
     }
-    // hats
-    if (L(92) && sub === 2) this.hat(t, 0.11 + 0.06 * this.intensity, L(128) && beatInBar % 2 === 1);
-    if (L(128) && (sub === 1 || sub === 3)) this.hat(t, 0.05);
-    // clap / rim on 2 and 4
-    if (L(114) && sub === 0 && (beatInBar === 1 || beatInBar === 3)) this.clap(t, 0.3);
-    // arp
-    if (L(100)) {
-      const every = L(126) ? 1 : 2;
-      if (step % every === 0) {
-        const idx = ARP_PATTERN[s16];
-        const tone = chord.tones[idx % chord.tones.length];
-        const oct = idx >= 3 && L(138) ? 12 : 0;
-        this.pluck(t, chord.root + 12 + tone + oct, 0.05 + 0.05 * this.intensity, spb * 0.5);
+  }
+  /** two-operator FM: carrier f, modulator f*ratio, index decaying to 25% */
+  fm(t, f, ratio, index, dur, dest) {
+    const mod = this.ctx.createOscillator(); mod.type = 'sine'; mod.frequency.value = f * ratio; mod.detune.value = this.detuneAt(t);
+    const mg = this.gain(0);
+    mg.gain.setValueAtTime(f * index, t); mg.gain.exponentialRampToValueAtTime(f * index * 0.25 + 0.01, t + dur);
+    mod.connect(mg);
+    const car = this.ctx.createOscillator(); car.type = 'sine'; car.frequency.value = f; car.detune.value = this.detuneAt(t);
+    mg.connect(car.frequency);
+    car.connect(dest);
+    this.run(mod, t, t + dur + 0.05); this.run(car, t, t + dur + 0.05);
+  }
+  lead(t, midi, dur, vel = 1, voice = this.song.lead.voice) {
+    const f = mtof(midi);
+    const end = t + dur + 0.3;
+    const out = this.adsr(t, 0.11 * vel, dur, 0.008, 0.22);
+    out.connect(this.pan(this.duck, 0.08)); out.connect(this.revSend); out.connect(this.delaySend);
+    if (voice === 'fm') {
+      // electric-piano-ish: bright attack, mellow body
+      this.fm(t, f, 1, 1.8, dur + 0.25, out);
+      this.fm(t, f * 2, 7, 0.6, 0.25, this.gainTo(out, 0.25));
+    } else if (voice === 'bell') {
+      this.fm(t, f, 3.5, 2.5, dur + 0.3, out);
+      this.osc('sine', f, t, end, this.gainTo(out, 0.5));
+    } else {
+      const lp = this.filt('lowpass', 1200, 2.5);
+      lp.frequency.setValueAtTime(900, t);
+      lp.frequency.exponentialRampToValueAtTime(voice === 'pulse' ? 3800 : 4600, t + 0.03);
+      lp.frequency.exponentialRampToValueAtTime(1500, t + 0.03 + Math.max(0.1, dur * 0.8));
+      lp.connect(out);
+      // delayed vibrato
+      const lfo = this.ctx.createOscillator(); lfo.frequency.value = 5.2;
+      const lg = this.gain(0); lg.gain.setValueAtTime(0, t); lg.gain.linearRampToValueAtTime(9, t + Math.min(0.5, dur));
+      lfo.connect(lg);
+      this.run(lfo, t, end);
+      if (voice === 'pulse') {
+        const o = this.osc(this.pulse.w12, f, t, end, lp); lg.connect(o.detune);
+        const o2 = this.osc(this.pulse.w25, f * 2, t, end, this.gainTo(lp, 0.25)); lg.connect(o2.detune);
+      } else {
+        for (const dt of [-11, 0, 11]) { const o = this.osc('sawtooth', f, t, end, this.gainTo(lp, 0.5), dt); lg.connect(o.detune); }
       }
-    } else if (sub === 0 && beatInBar === 2 && beat % 4 === 2) {
-      // sparse bell motif even at the slowest tempo
-      this.pluck(t, chord.root + 24 + chord.tones[2], 0.05, spb * 1.2, 'sine');
-    }
-    // lead at high tempo
-    if (L(146) && sub === 0) {
-      const n = LEAD[(beat + Math.floor(beat / 16)) % LEAD.length];
-      if (n !== null) this.pluck(t, chord.root + 12 + n, 0.07, spb * 1.4, 'sawtooth', true);
     }
   }
 
-  // ------------------------------------------------------------ effects
+  // ------------------------------------------------------------ song control
+  /** ask for a song change on a bar line; the bar before gets a fill and riser */
+  requestSong(idx, start = FORM_START.groove, why = 'auto') {
+    if (this.pinned && why !== 'manual' && why !== 'restart') return;
+    const fillFirst = why !== 'restart';
+    const at = this.curBar + (this.curS16 < 8 || !fillFirst ? 1 : 2);
+    this.pending = { idx, start, at, fill: fillFirst, why };
+  }
+  /** N key: next song in the list */
+  nextTrack() {
+    this.manual = true;
+    this.requestSong((this.pendingIdx() + 1) % SONGS.length, FORM_START.groove, 'manual');
+  }
+  pendingIdx() { return this.pending ? this.pending.idx : this.songIdx; }
+  applySong(t) {
+    const s = this.song;
+    this.songGain.gain.setTargetAtTime(s.trim, t, 0.02);
+    this.revSend.gain.setTargetAtTime(s.fx.rev, t, 0.05);
+    this.delayFb.gain.setTargetAtTime(s.fx.fb, t, 0.05);
+    this.kickDrive.curve = driveCurve(s.kit.kick.drive);
+  }
+  announce(t) {
+    if (!this.onTrack) return;
+    const name = this.song.name, idx = this.songIdx;
+    const ms = Math.max(0, (t - this.ctx.currentTime) * 1000);
+    setTimeout(() => this.onTrack(name, idx), ms);
+  }
+
+  /** arrangement for one bar: which layers play and how hard */
+  arrange(sec, thin) {
+    const n = sec.name, b = sec.barIn;
+    const L = {
+      kick: 1, snare: null, hats: null, hatVel: 0.16, bass: false, pad: true, stab: false,
+      arp: 0, lead: 0, leadVoice: null, fill: b === sec.bars - 1, kickX: false, bright: 18000,
+    };
+    const D = this.song.drums;
+    if (n === 'intro') {
+      L.kick = 0.9;
+      L.hats = b >= 4 ? '..x...x...x...x.' : null;
+      L.snare = b >= 8 ? D.snare : null;
+      L.bass = b >= 8 ? 'intro' : false;
+      L.arp = b >= 8 ? 0.6 : 0;
+      L.bright = 900 * Math.pow(14, b / 15);
+    } else if (n === 'groove') {
+      L.snare = D.snare; L.hats = D.hats; L.bass = true; L.stab = true;
+      L.arp = 0.8; L.lead = b >= 16 ? 0.85 : 0;
+    } else if (n === 'build') {
+      L.snare = b < 8 ? D.snare : null; L.roll = b >= 8;
+      L.hats = b < 8 ? D.hats : 'xgxgxgxgxgxgxgxg'; L.hatVel = 0.12 + 0.08 * b / 15;
+      L.bass = b < 12 ? true : 'eights'; L.arp = 1; L.stab = b < 8;
+      L.bright = 700 * Math.pow(26, b / 15);
+    } else if (n === 'drop') {
+      L.snare = D.snareDrop; L.hats = D.hatsDrop; L.bass = true; L.stab = true;
+      L.arp = 1; L.lead = 1; L.kickX = true; L.hatVel = 0.19;
+    } else { // breakdown: no bass, the kick stays
+      L.kick = 0.82;
+      L.snare = b >= 8 ? D.snare : null;
+      L.hats = b >= 8 ? '..x...x...x...x.' : null;
+      L.arp = 0.6; L.lead = b >= 4 ? 0.7 : 0; L.leadVoice = 'bell';
+      L.bright = 2600;
+    }
+    if (this.dead) { L.snare = null; L.hats = null; L.bass = false; L.arp = 0; L.lead = 0; L.stab = false; }
+    if (thin) {
+      // jump view: the arrangement thins to kick, pad and soft hats
+      L.bass = false; L.lead = 0; L.arp *= 0.4; L.stab = false; L.kickX = false;
+      L.snare = L.snare ? '....S.......S...' : null;
+      L.hats = '..x...x...x...x.'; L.hatVel = 0.1;
+      L.bright = Math.min(L.bright, 1100);
+    }
+    return L;
+  }
+
+  /** called by the BeatClock for every 16th note */
+  onStep(step, t, spb, state = {}) {
+    this.spb = spb;
+    this.bpm = state.bpm || 60 / spb;
+    this.mode = state.mode || 'stream';
+    this.stepTimes.push(t);
+    if (this.stepTimes.length > 8) this.stepTimes.shift();
+    const s16 = step % 16, gBar = Math.floor(step / 16);
+    this.curBar = gBar; this.curS16 = s16;
+    if (!this.started) {
+      this.started = true;
+      this.bar0 = gBar; this.songSince = gBar;
+      this.announce(t);
+    }
+    if (s16 === 0) this.onBar(gBar, t, spb);
+    const song = this.song;
+    const bar = gBar - this.bar0;
+    const sec = this.sec;
+    const L = this.L;
+    const beat16 = s16 % 4;
+    const sw = s16 % 2 ? (song.swing - 0.5) * spb / 2 : 0;
+    const ts = t + sw;
+    const st = spb / 4;
+    const chordDeg = chordAt(song, bar);
+    const chord = chordMidis(song, chordDeg);
+    const fillNow = (L.fill || this.fillBar) && s16 >= 8;
+
+    // ---- kick: every beat, always
+    if (beat16 === 0) this.kick(t, L.kick * (s16 === 0 ? 1 : 0.9));
+    else if (L.kickX && song.drums.kickX[s16] === 'X') this.kick(t, 0.6);
+
+    // ---- snare / fills
+    if (fillNow) {
+      const fv = 0.35 + 0.5 * (s16 - 8) / 7;
+      if (s16 >= 12 || s16 % 2 === 0) this.snare(t, fv * 0.8);
+      if (s16 % 3 === 2) this.tom(t, song.tonic - 12 + [7, 5, 3, 0][((s16 - 8) / 3) | 0 % 4], fv);
+    } else if (L.roll) {
+      const b = sec.barIn;
+      const every = b < 12 ? 4 : b < 14 ? 2 : 1;
+      if (s16 % every === 0) this.snare(t, 0.3 + 0.6 * (b - 8 + s16 / 16) / 8);
+    } else if (L.snare) {
+      const c = L.snare[s16];
+      if (c === 'S') this.snare(t, 1);
+      else if (c === 's') this.snare(t, 0.3);
+    }
+    // ---- hats
+    if (L.hats) {
+      const c = L.hats[s16];
+      const ghostOk = hash(step * 7.1) > 0.25;
+      if (c === 'x') this.hat(ts, L.hatVel);
+      else if (c === 'g' && ghostOk) this.hat(ts, L.hatVel * 0.45);
+      else if (c === 'o') this.hat(ts, L.hatVel * 0.9, true);
+    }
+    // ---- bass
+    if (L.bass) {
+      const root = degMidi(song, chordDeg, song.bass.oct);
+      if (L.bass === 'intro') {
+        if (s16 === 0) this.bass(t, root, spb * 3.6, 0.8);
+      } else if (L.bass === 'eights') {
+        if (s16 % 2 === 0) this.bass(ts, root + (s16 % 8 === 6 ? 12 : 0), st * 1.6, 0.9, s16 % 4 === 0);
+      } else {
+        const pat = bar % 4 === 3 ? song.bass.patB : song.bass.pat;
+        const c = pat[s16];
+        if (c !== '.' && c !== '-') {
+          let len = 1;
+          while (s16 + len < 16 && pat[s16 + len] === '-') len++;
+          let m = root;
+          const nextDeg = chordAt(song, bar + (s16 >= 8 ? 1 : 0));
+          if (c === 'O') m = root + 12;
+          else if (c === '5') m = degMidi(song, chordDeg + 4, song.bass.oct);
+          else if (c === '3') m = degMidi(song, chordDeg + 2, song.bass.oct);
+          else if (c === '7') m = degMidi(song, chordDeg + 6, song.bass.oct);
+          else if (c === 'b') m = degMidi(song, chordDeg + 1, song.bass.oct);
+          else if (c === 'a') m = degMidi(song, nextDeg - 1, song.bass.oct);
+          const acc = c === 'R' || c === 'O';
+          this.bass(ts, m, st * len * 0.92, (acc ? 1 : 0.78) * song.bass.vel, acc);
+        }
+      }
+    }
+    // ---- pad (per chord) and stabs
+    if (s16 === 0 && bar % song.barsPerChord === 0) {
+      const stabSong = song.pad.voice === 'stab';
+      this.pad(t, chord, spb * 4 * song.barsPerChord, stabSong ? 0.55 : 1);
+    }
+    if (L.stab && song.pad.stab && song.pad.stab[s16] === 'x') this.stab(ts, chord, 1);
+    // ---- arp
+    if (L.arp > 0) {
+      const c = song.arp.pat[s16];
+      if (c >= '0' && c <= '9') {
+        let len = 1;
+        while (s16 + len < 16 && song.arp.pat[s16 + len] === '-') len++;
+        const i = +c;
+        const m = chord[i % 4] + 12 * (Math.floor(i / 4) + song.arp.oct);
+        this.pluck(ts, m, st * len * 0.9, 0.055 * L.arp * song.arp.vel * (s16 % 4 === 0 ? 1 : 0.8), song.arp.voice);
+      }
+    }
+    // ---- lead: 8-bar call and answer A B A B'
+    if (L.lead > 0) {
+      const phrase = Math.floor(bar / 2) % 4;
+      const ph = phrase % 2 === 0 ? song.lead.mA : song.lead.mB;
+      const pstep = (bar % 2) * 16 + s16;
+      for (const [s0, deg, len] of ph) {
+        if (s0 !== pstep) continue;
+        let d = deg;
+        // B' resolves its last note home
+        if (phrase === 3 && s0 === ph[ph.length - 1][0]) d = 7;
+        if (L.leadVoice === 'bell' && s0 % 4 !== 0) continue; // breakdown: only notes on beats
+        const m = degMidi(song, d, song.lead.oct - 1);
+        this.lead(ts, m, st * len * 0.95, L.lead, L.leadVoice || undefined);
+        if (sec.name === 'drop' && sec.pass + Math.floor(sec.barIn / 8) & 1) {
+          this.lead(ts, m + 12, st * len * 0.9, L.lead * 0.35, 'bell'); // octave doubling on alternate phrases
+        }
+      }
+    }
+  }
+
+  onBar(gBar, t, spb) {
+    // song change on this bar line?
+    const p = this.pending;
+    this.fillBar = false;
+    if (p) {
+      if (gBar >= p.at) {
+        this.pending = null;
+        const changed = p.idx !== this.songIdx;
+        this.songIdx = p.idx;
+        this.bar0 = gBar - p.start;
+        if (changed) {
+          this.songSince = gBar;
+          this.recent = [p.idx, ...this.recent.filter((i) => i !== p.idx)].slice(0, 6);
+          this.applySong(t);
+          this.announce(t);
+        }
+        if (!this.dead) this.crash(t, 0.32);
+      } else if (gBar === p.at - 1 && p.fill) {
+        this.fillBar = true;
+        this.riser(t, spb * 4, 0.12);
+      }
+    } else if (!this.pinned && !this.manual && !this.dead && !inRange(this.song, this.bpm, 4)) {
+      // crossed out of this song's tempo band
+      this.requestSong(pickSong(this.bpm, this.songIdx, this.recent), FORM_START.groove, 'tempo');
+      if (this.pending.at === gBar + 1) { this.fillBar = true; this.riser(t, spb * 4, 0.12); }
+    }
+    const bar = gBar - this.bar0;
+    const sec = this.sec = sectionAt(bar);
+    this.energy = { intro: 0.2, groove: 0.6, build: 0.8, drop: 1, breakdown: 0.3 }[sec.name];
+    const thin = this.mode === 'jump' || this.mode === 'flight';
+    this.L = this.arrange(sec, thin);
+    // section accents
+    if (!this.dead && !thin && (sec.name === 'drop' && sec.barIn % 8 === 0 || sec.name === 'groove' && sec.barIn === 0)) this.crash(t, 0.3);
+    if (!this.dead && sec.name === 'build' && sec.barIn === 8) this.riser(t, spb * 32, 0.16);
+    // tempo-synced delay, section brightness
+    this.delay.delayTime.setTargetAtTime(Math.min(2.4, this.song.fx.delay * spb), t, 0.05);
+    this.toneLP.frequency.setTargetAtTime(Math.min(18000, this.L.bright), t, 0.15);
+  }
+
+  // ------------------------------------------------------------ game events
+  /** time of the next 16th note on the grid */
+  nextSixteenth() {
+    const now = this.ctx.currentTime + 0.012;
+    for (const tt of this.stepTimes) if (tt > now) return tt;
+    const last = this.stepTimes[this.stepTimes.length - 1] ?? now;
+    const st = this.spb / 4;
+    return last + Math.max(1, Math.ceil((now - last) / st)) * st;
+  }
+  chordNow() {
+    const s = this.song;
+    return chordMidis(s, chordAt(s, this.curBar - this.bar0));
+  }
+
   flounder(spb) {
     const t = this.ctx.currentTime;
     this.wowStart = t; this.wowUntil = t + spb * 2;
@@ -296,106 +710,150 @@ export class Music {
     f.setValueAtTime(f.value, t);
     f.exponentialRampToValueAtTime(420, t + 0.12);
     f.exponentialRampToValueAtTime(18000, t + spb * 1.8);
-    // tape-stop "wow" sweep
-    const c = this.ctx;
-    const o = c.createOscillator(); o.type = 'sawtooth';
-    o.frequency.setValueAtTime(320, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.5);
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
-    const g = c.createGain();
-    g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
-    o.connect(lp).connect(g).connect(this.sfx); o.start(t); o.stop(t + 0.6);
+    // tape-stop "wow": a sagging copy of the tonic
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(mtof(this.song.tonic), t); o.frequency.exponentialRampToValueAtTime(mtof(this.song.tonic - 24), t + 0.5);
+    const lp = this.filt('lowpass', 900);
+    const g = this.perc(t, 0.12, 0.5);
+    o.connect(lp).connect(g).connect(this.sfx); this.run(o, t, t + 0.6);
   }
-
-  sweep(t, f0, f1, dur, vel, type = 'bandpass', q = 2) {
-    const c = this.ctx;
-    const n = this.noiseSrc(t, dur);
-    const bp = c.createBiquadFilter(); bp.type = type; bp.Q.value = q;
-    bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
-    const g = c.createGain();
+  whoosh(t, f0, f1, dur, vel, type = 'bandpass', q = 2, dest = this.sfx) {
+    const n = this.filt(type, f0, q);
+    n.frequency.setValueAtTime(f0, t); n.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = this.gain(0);
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(vel, t + dur * 0.3);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    n.connect(bp).connect(g).connect(this.sfx);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    this.noiseSrc(t, dur, n); n.connect(g).connect(dest);
     return g;
   }
-
-  tone(t, f0, f1, dur, vel, type = 'sine') {
-    const c = this.ctx;
-    const o = c.createOscillator(); o.type = type;
-    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
-    const g = c.createGain();
-    g.gain.setValueAtTime(vel, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g).connect(this.sfx); o.start(t); o.stop(t + dur + 0.02);
+  boom(t, midi, dur, vel) {
+    const o = this.ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(mtof(midi + 12), t); o.frequency.exponentialRampToValueAtTime(mtof(midi), t + 0.12);
+    const g = this.perc(t, vel, dur, 0.004);
+    o.connect(g); g.connect(this.sfx); g.connect(this.revSend);
+    this.run(o, t, t + dur + 0.05);
+  }
+  /** an FM bell in key, for game events */
+  chime(t, midi, vel = 0.06, dur = 0.7) {
+    const g = this.perc(t, vel, dur, 0.004);
+    g.connect(this.sfx); g.connect(this.revSend); g.connect(this.delaySend);
+    this.fm(t, mtof(midi), 3.5, 1.6, dur, g);
   }
 
   event(e, sim) {
-    const t = this.ctx.currentTime + 0.005;
+    const now = this.ctx.currentTime + 0.005;
     const spb = 60 / sim.effBpm;
-    const chord = CHORDS[Math.floor(sim.beat / 8) % CHORDS.length];
+    const song = this.song;
     switch (e.type) {
       case 'judge':
-        if (e.grade === 'miss') { this.tone(t, 110, 55, 0.25, 0.25, 'square'); break; }
-        this.sweep(t, e.dir > 0 ? 600 : 2400, e.dir > 0 ? 2600 : 500, 0.22, 0.12);
-        if (e.grade === 'perfect') this.bell(t, chord.root + 24 + chord.tones[Math.min(4, (e.combo || 0) % 5)], 0.06, 0.8);
+        if (e.grade === 'miss') break; // the flounder carries it
+        this.whoosh(now, e.dir > 0 ? 700 : 2600, e.dir > 0 ? 2600 : 700, 0.2, e.grade === 'perfect' ? 0.07 : 0.045, 'bandpass', 1.5);
         break;
       case 'flounder': this.flounder(spb); break;
       case 'eat': {
-        const big = e.kind === 'shark';
-        this.sweep(t, 3200, 900, 0.08, 0.5, 'bandpass', 1.5);
-        this.sweep(t + 0.035, 2600, 700, 0.07, 0.4, 'bandpass', 1.5);
-        this.tone(t, 520, 140, 0.12, 0.18, 'square');
-        this.bell(t + 0.02, chord.root + 24 + chord.tones[0], 0.08, 0.9);
-        if (big) {
-          this.bell(t + 0.08, chord.root + 31, 0.08, 1.2);
-          this.bell(t + 0.16, chord.root + 36, 0.08, 1.5);
-          this.tone(t, 90, 40, 0.4, 0.4);
+        // a key-quantised note on the next 16th, climbing with a run of meals
+        if (sim.beat - this.lastEatBeat > 8) this.eatRun = 0;
+        this.lastEatBeat = sim.beat;
+        const ch = this.chordNow();
+        const t = this.nextSixteenth();
+        const k = this.eatRun++;
+        const m = ch[k % 4] + 24 + 12 * (Math.floor(k / 4) % 2);
+        this.chime(t, m, 0.07, 0.8);
+        this.whoosh(now, 2600, 800, 0.07, 0.12, 'bandpass', 1.5);
+        if (e.kind === 'shark') {
+          const st = this.spb / 4;
+          this.chime(t + st, ch[(k + 1) % 4] + 24, 0.065, 0.9);
+          this.chime(t + 2 * st, ch[(k + 2) % 4] + 36, 0.06, 1.2);
+          this.boom(t, song.tonic - 24, 0.4, 0.3);
         }
         break;
       }
       case 'explode':
-        this.sweep(t, 4000, 80, 1.4, 0.9, 'lowpass', 0.8);
-        this.tone(t, 90, 28, 0.9, 0.9);
-        this.sweep(t, 9000, 2000, 0.3, 0.3, 'highpass', 0.7);
+        this.boom(now, song.tonic - 24, 0.9, 0.42);
+        this.whoosh(now, 3500, 90, 1.2, 0.28, 'lowpass', 0.8);
         break;
-      case 'death':
-        this.tone(t + 0.1, 220, 50, 1.6, 0.25, 'sawtooth');
-        this.tape.frequency.cancelScheduledValues(t);
-        this.tape.frequency.setValueAtTime(this.tape.frequency.value, t);
-        this.tape.frequency.exponentialRampToValueAtTime(300, t + 0.4);
+      case 'death': {
+        // stinger: tape stops, a falling minor figure in the song's key
+        const t = now;
+        this.dead = true;
+        const f = this.tape.frequency;
+        f.cancelScheduledValues(t); f.setValueAtTime(f.value, t); f.exponentialRampToValueAtTime(260, t + 0.6);
+        this.musicGain.gain.cancelScheduledValues(t);
+        this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, t);
+        this.musicGain.gain.linearRampToValueAtTime(0.0, t + 0.9);
+        const root = song.tonic + 12;
+        [7, 3, 0, -5].forEach((iv, i) => this.chime(t + 0.12 + i * 0.2, root + iv, 0.08, 1.4));
+        this.boom(t + 0.12, song.tonic - 24, 1.6, 0.35);
         break;
-      case 'restart':
+      }
+      case 'restart': {
+        const t = now;
+        this.dead = false;
+        this.wowUntil = 0;
         this.tape.frequency.cancelScheduledValues(t);
         this.tape.frequency.setValueAtTime(300, t);
         this.tape.frequency.exponentialRampToValueAtTime(18000, t + 1.2);
+        this.musicGain.gain.cancelScheduledValues(t);
+        this.musicGain.gain.setValueAtTime(0, t);
+        this.musicGain.gain.linearRampToValueAtTime(1, t + 0.6);
+        this.manual = false;
+        this.requestSong(this.pinned ? this.songIdx : pickSong(sim.bpm, -1, this.recent.slice(1)), FORM_START.groove, 'restart');
         break;
+      }
       case 'wake':
-        this.tone(t, 1800, 2400, 0.25, 0.05, 'square');
-        this.sweep(t, 6000, 3000, 0.2, 0.12, 'highpass', 1);
+        this.chime(this.nextSixteenth(), this.chordNow()[3] + 24, 0.03, 0.3);
         break;
       case 'jumpEnter':
-        this.sweep(t, 300, 5000, 0.8, 0.2, 'bandpass', 4);
-        this.tone(t, 200, 800, 0.6, 0.08, 'sawtooth');
+        this.whoosh(now, 300, 4000, 0.8, 0.12, 'bandpass', 4);
+        this.toneLP.frequency.setTargetAtTime(1100, now, 0.2);
         break;
       case 'jumpCancel':
-        this.sweep(t, 3000, 300, 0.4, 0.14, 'bandpass', 3);
+        this.whoosh(now, 3000, 300, 0.4, 0.1, 'bandpass', 3);
+        this.toneLP.frequency.setTargetAtTime(this.L ? Math.min(18000, this.arrange(this.sec, false).bright) : 18000, now, 0.2);
         break;
-      case 'launch':
-        this.sweep(t, 200, 4000, 0.5, 0.4, 'bandpass', 1.2);
-        this.tone(t, 70, 35, 0.6, 0.6);
+      case 'launch': {
+        // flight: riser and a high-pass sweep that the landing releases
+        this.flightRise = this.riser(now, spb * 6, 0.16, this.sfx);
+        this.boom(now, song.tonic - 24, 0.6, 0.35);
+        const hp = this.flightHP.frequency;
+        hp.cancelScheduledValues(now); hp.setValueAtTime(20, now); hp.exponentialRampToValueAtTime(700, now + spb * 6);
         break;
-      case 'arrive':
-        this.sweep(t, 3000, 200, 0.6, 0.3, 'lowpass', 1);
-        this.tone(t, 80, 40, 0.4, 0.4);
+      }
+      case 'arrive': {
+        const hp = this.flightHP.frequency;
+        hp.cancelScheduledValues(now); hp.setValueAtTime(Math.max(20, hp.value), now); hp.exponentialRampToValueAtTime(20, now + 0.08);
+        if (this.flightRise) { const g = this.flightRise.gain; g.cancelScheduledValues(now); g.setValueAtTime(0.0001, now); this.flightRise = null; }
+        this.boom(now, song.tonic - 24, 0.8, 0.5);
+        this.crash(now, 0.3);
+        // the landing is the drop: a new song for the new storm, or the current one's drop
+        this.manual = false;
+        if (!this.pinned) {
+          const played = this.curBar - (this.songSince ?? this.bar0);
+          const sec = this.sec || { name: 'intro', barIn: 0 };
+          if (played >= 40 || !inRange(song, sim.bpm, 2)) {
+            this.requestSong(pickSong(sim.bpm, this.songIdx, this.recent), FORM_START.drop, 'arrive');
+          } else if (sec.name !== 'drop' && !(sec.name === 'breakdown' && sec.barIn < 8)) {
+            this.requestSong(this.songIdx, FORM_START.drop, 'arrive'); // this song's drop
+          }
+          if (this.pending && this.pending.why === 'arrive') { this.pending.at = this.curBar + 1; this.pending.fill = false; }
+        }
         break;
+      }
       case 'rivalEat':
-        this.sweep(t, 2000, 600, 0.07, 0.1, 'bandpass', 2);
+        this.whoosh(now, 2000, 600, 0.07, 0.05, 'bandpass', 2);
         break;
       case 'bump':
-        this.tone(t, 300, 200, 0.06, 0.06, 'triangle');
+        this.chime(now, song.tonic + 7, 0.025, 0.15);
         break;
-      case 'win':
-        for (let i = 0; i < 5; i++) this.bell(t + i * 0.12, 62 + [0, 4, 7, 11, 14][i], 0.09, 2.5);
+      case 'win': {
+        const t = this.nextSixteenth();
+        const st = this.spb / 4;
+        [0, 4, 7, 11, 14, 19].forEach((iv, i) => this.chime(t + i * st, song.tonic + 12 + iv, 0.075, 2.2));
+        this.crash(t, 0.35);
+        this.requestSong(this.songIdx, FORM_START.breakdown, 'restart');
         break;
+      }
     }
   }
 }

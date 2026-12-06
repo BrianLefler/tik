@@ -32,6 +32,7 @@ control, and a change only works **on the beat**.
 | Cycle camera (forward / orbit / fixed) | C | CAM button |
 | Settings (camera, game speed, launch-prep speed, audio offset) | Esc | ⚙ button |
 | Mute | M | SOUND button |
+| Next song | N | — |
 | Audio offset ±10 ms (if the beat feels late, e.g. Bluetooth) | [ / ] | — |
 
 - An **on-beat** move glides you to the next stream. An **off-beat** move makes you flounder: you
@@ -59,7 +60,36 @@ control, and a change only works **on the beat**.
 - Blowfish drift slowly, sleeping or armed. Sleeping ones you leave too long arm themselves, then
   sink out of the storm a little later (you lose the meal). Armed ones form gates and walls with gaps. Every storm has one
   lane that never arms, and arriving creatures are shoved away from your landing point.
-- The tempo creeps up the longer you play cleanly, and the music adds layers as it does.
+- The tempo creeps up the longer you play cleanly.
+
+## Music
+
+Seven original songs, all synthesised live in WebAudio and sequenced on the game's own 16th-note grid,
+so the music *is* the beat: the kick lands on every beat in every section.
+
+| Song | Key / mode | Tempo band (BPM) | Character |
+| --- | --- | --- | --- |
+| Barometer Lullaby | G ionian | 72–100 | music-box bells, brushes, sine bass |
+| Lantern Thermals | D dorian | 76–106 | swung, FM electric piano, rim and soft snare |
+| Copper Anvil Cloud | A aeolian | 84–116 | straight and punchy, saw stabs, pulse lead, clap |
+| Ammonia Rain | E phrygian | 100–136 | heavy half-time backbeat, FM bass, detuned saw lead |
+| Glass Updraft | B♭ lydian | 110–144 | bright 16th arps, offbeat open hats, bell lead |
+| Eyewall Engine | C harmonic minor | 124–172 | acid bass, driving 16th hats |
+| Jovian Switchback | F mixolydian | 136–178 | half-time feel with double-time hats, pulse lead |
+
+- Each song runs intro (16 bars) → groove (32) → build (16) → drop (32) → breakdown (16), then loops
+  from the groove with variations (call-and-answer phrases, alternate bass bars, drum fills at every
+  section end, octave doubling in later drops).
+- Songs are chosen by tempo. When the tempo creeps (or a flounder drops it) out of the song's band, the
+  next song comes in on a bar line after a fill and riser. Jump view thins the arrangement; the flight
+  gets a riser and a high-pass sweep; **landing is the drop**: the current song jumps to its drop, or a
+  new storm gets a new song after about 40 bars. Death and winning have their own stingers.
+- Game sounds are part of the music: eating plays a note from the current chord on the next 16th
+  (climbing with a run of meals), and explosions and landings are tuned to the song's key.
+- Mixing: sidechain ducking from the kick, generated-impulse convolution reverb, tempo-synced delay,
+  a master compressor and a soft limiter. Songs are loudness-matched (about −12.8 LUFS in full
+  arrangement, within ±0.2 dB; peaks below −1.2 dBFS).
+- The song name shows briefly at the top-right edge when it changes. N skips to the next song.
 
 ## URL parameters
 
@@ -74,6 +104,7 @@ control, and a change only works **on the beat**.
 - `?speed=X` sets the game speed: a movement multiplier for everything (you, rivals, blowfish, flights),
   from 0.5 to 4 in steps of 0.25. Default 2. It never changes the tempo.
 - `?prep=X` sets an extra movement multiplier that applies only in jump view, from 1 to 3. Default 1.
+- `?track=N` pins song N (1–7, in the order of `src/songs.js`); automatic song changes stop. N still skips.
 
 Settings changed in the panel take effect immediately and are saved in localStorage (`tik.*` keys).
 URL parameters override the saved values.
@@ -97,6 +128,8 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 - the speed sliders: angular speed scales linearly, and there is no tunnelling at 4×
 - blowfish speed, the never-armed safe lane and safe arrivals
 - juvenile chases and predator evasion
+- the soundtrack data (`test/songs.test.js`): every song is complete and in key, the form has its five
+  sections, every reachable tempo has at least two songs, and song choice avoids repeats
 - whole games: a perfect bot and a sloppy one must both win stage one at 2×, with smoke runs at 0.5× and 4×
 
 ## Layout
@@ -105,7 +138,8 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 index.html, style.css      page, HUD markup, import map
 src/main.js                bootstrap: clock ↔ sim ↔ audio ↔ renderer ↔ HUD, input, autoplay
 src/clock.js               lookahead beat clock (audio clock or performance.now)
-src/audio.js               procedural music and sound effects (WebAudio)
+src/audio.js               synth voices, mixer and sequencer for the songs, game sounds (WebAudio)
+src/songs.js               the songs as data, song form, harmony and tempo-based song choice
 src/hud.js                 DOM HUD, popups, tutorial hints, overlays
 src/render/renderer.js     scene, camera, post-processing (bloom, grade, vignette)
 src/render/clouds.js       gas-giant cloud shader with the storm lanes, plus sky dome (reduced resolution)

@@ -12,6 +12,7 @@ const opt = {
   autoplay: params.get('autoplay') === '1',
   mute: params.get('mute') === '1',
   cam: params.get('cam'),
+  track: params.has('track') ? parseInt(params.get('track'), 10) - 1 : null, // ?track=N (1-based) pins a song
 };
 
 // persisted settings (tik.*; falls back to the old skyshark.* keys)
@@ -130,14 +131,15 @@ function start() {
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
       ctx.resume();
-      music = new Music(ctx);
+      music = new Music(ctx, { track: opt.track, onTrack: (name) => hud.showTrack(name) });
       clock.useAudio(ctx);
+      clock.chainLatency = music.chainLatency;
     } catch (e) {
       console.warn('Audio unavailable, running silent', e);
     }
   }
   clock.start(() => sim.effBpm, (step, t, spb) => {
-    if (music) music.onStep(step, t, spb, { bpm: sim.bpm });
+    if (music) music.onStep(step, t, spb, { bpm: sim.bpm, mode: sim.player.mode });
   });
   setInterval(() => clock.pump(), 20);
   lastBeat = 0;
@@ -172,6 +174,7 @@ window.addEventListener('keydown', (e) => {
   const k = e.key;
   if (k === 'c' || k === 'C') { toggleCam(); return; }
   if (k === 'm' || k === 'M') { toggleMute(); return; }
+  if ((k === 'n' || k === 'N') && music) { music.nextTrack(); return; }
   if (k === '[') { nudgeLatency(-10); return; }
   if (k === ']') { nudgeLatency(10); return; }
   if (!playing) { start(); return; }

@@ -17,6 +17,7 @@ export class BeatClock {
     this.virtualOffset = 0;
     this.pausedAt = null;
     this.userOffset = 0;      // manual extra output latency (s), e.g. Bluetooth
+    this.chainLatency = 0;    // processing delay inside the audio graph (compressor look-ahead)
   }
 
   useAudio(ctx) { this.ctx = ctx; }
@@ -31,7 +32,7 @@ export class BeatClock {
   /** output latency in seconds (what you hear lags the scheduling clock) */
   latency() {
     if (!this.ctx) return 0;
-    return (this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0);
+    return (this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0) + this.chainLatency;
   }
 
   /** clock time of the sound reaching the ears right now */
