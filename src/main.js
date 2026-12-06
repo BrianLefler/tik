@@ -50,19 +50,47 @@ let playing = false;
 let lastBeat = 0;
 let lastFrame = performance.now();
 
-// ---------------------------------------------------------------- camera mode
+// ---------------------------------------------------------------- settings
+const CAMS = ['orbit', 'fixed', 'forward'];
 const camBtns = [document.getElementById('btn-cam'), document.getElementById('btn-cam-title')];
+const segCam = [...document.querySelectorAll('#seg-cam [data-cam]')];
 function setCam(mode) {
-  if (mode !== 'orbit' && mode !== 'fixed') mode = 'orbit';
+  if (!CAMS.includes(mode)) mode = 'orbit';
   renderer.camMode = mode;
   store.set('cam', mode);
   for (const b of camBtns) b.textContent = 'CAM: ' + mode.toUpperCase();
+  for (const b of segCam) b.classList.toggle('on', b.dataset.cam === mode);
 }
-let storedCam = null;
-storedCam = store.get('cam');
-setCam(opt.cam || storedCam || 'orbit');
-const toggleCam = () => setCam(renderer.camMode === 'orbit' ? 'fixed' : 'orbit');
+setCam(opt.cam || store.get('cam') || 'orbit');
+const toggleCam = () => setCam(CAMS[(CAMS.indexOf(renderer.camMode) + 1) % CAMS.length]);
 for (const b of camBtns) b.addEventListener('pointerdown', (e) => { e.stopPropagation(); toggleCam(); });
+for (const b of segCam) b.addEventListener('pointerdown', (e) => { e.stopPropagation(); setCam(b.dataset.cam); });
+
+const num = (v, lo, hi, def) => { const x = parseFloat(v); return Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : def; };
+const settings = {
+  speed: num(params.get('speed') ?? store.get('speed'), 0.5, 4, 2),
+  prep: num(params.get('prep') ?? store.get('prep'), 1, 3, 1),
+};
+const rngSpeed = document.getElementById('rng-speed');
+const rngPrep = document.getElementById('rng-prep');
+const rngLat = document.getElementById('rng-latency');
+function applySettings() {
+  sim.speedScale = settings.speed;
+  sim.prepScale = settings.prep;
+  rngSpeed.value = settings.speed; rngPrep.value = settings.prep;
+  document.getElementById('val-speed').textContent = settings.speed + '×';
+  document.getElementById('val-prep').textContent = settings.prep + '×';
+}
+rngSpeed.addEventListener('input', () => { settings.speed = num(rngSpeed.value, 0.5, 4, 2); store.set('speed', settings.speed); applySettings(); });
+rngPrep.addEventListener('input', () => { settings.prep = num(rngPrep.value, 1, 3, 1); store.set('prep', settings.prep); applySettings(); });
+for (const r of [rngSpeed, rngPrep, rngLat]) r.addEventListener('change', () => r.blur());
+const settingsEl = document.getElementById('settings');
+function showSettings(v) { settingsEl.classList.toggle('hidden', !v); }
+for (const id of ['btn-settings', 'btn-settings-title']) {
+  document.getElementById(id).addEventListener('pointerdown', (e) => { e.stopPropagation(); showSettings(true); });
+}
+document.getElementById('btn-settings-close').addEventListener('pointerdown', (e) => { e.stopPropagation(); showSettings(false); });
+settingsEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); if (e.target === settingsEl) showSettings(false); });
 
 const muteBtn = document.getElementById('btn-mute');
 function toggleMute() {
@@ -82,7 +110,16 @@ function nudgeLatency(deltaMs) {
   clock.userOffset = offsetMs / 1000;
   store.set('latency', String(offsetMs));
   hud.flash(`AUDIO OFFSET ${offsetMs > 0 ? '+' : ''}${offsetMs} ms`);
+  showLatency();
 }
+
+function showLatency() {
+  rngLat.value = offsetMs;
+  document.getElementById('val-latency').textContent = (offsetMs > 0 ? '+' : '') + offsetMs + ' ms';
+}
+rngLat.addEventListener('input', () => nudgeLatency(parseInt(rngLat.value, 10) - offsetMs));
+showLatency();
+applySettings();
 
 // ---------------------------------------------------------------- start
 function start() {
@@ -100,14 +137,14 @@ function start() {
     }
   }
   clock.start(() => sim.effBpm, (step, t, spb) => {
-    if (music) music.onStep(step, t, spb, { bpm: sim.bpm, speedMul: sim.speedMul });
+    if (music) music.onStep(step, t, spb, { bpm: sim.bpm });
   });
   setInterval(() => clock.pump(), 20);
   lastBeat = 0;
 }
 
 function newRun() {
-  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat });
+  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep });
   bot = opt.autoplay ? new Bot() : null;
   renderer.clearModels();
   renderer.cam.init = false;
@@ -130,6 +167,8 @@ function move(dir) {
 }
 window.addEventListener('keydown', (e) => {
   if (e.repeat || e.metaKey || e.ctrlKey) return;
+  if (e.target && e.target.tagName === 'INPUT') return;
+  if (e.key === 'Escape') { showSettings(settingsEl.classList.contains('hidden')); return; }
   const k = e.key;
   if (k === 'c' || k === 'C') { toggleCam(); return; }
   if (k === 'm' || k === 'M') { toggleMute(); return; }
@@ -137,14 +176,18 @@ window.addEventListener('keydown', (e) => {
   if (k === ']') { nudgeLatency(10); return; }
   if (!playing) { start(); return; }
   if (sim.state === 'won' && (k === 'Enter' || k === ' ')) { newRun(); return; }
-  if (['ArrowUp', 'ArrowRight', 'w', 'W', 'd', 'D'].includes(k)) { e.preventDefault(); move(1); }
-  else if (['ArrowDown', 'ArrowLeft', 's', 'S', 'a', 'A'].includes(k)) { e.preventDefault(); move(-1); }
+  const fwd = renderer.camMode === 'forward';
+  if (['ArrowUp', 'w', 'W'].includes(k)) { e.preventDefault(); move(1); }
+  else if (['ArrowDown', 's', 'S'].includes(k)) { e.preventDefault(); move(-1); }
+  else if (['ArrowRight', 'd', 'D'].includes(k)) { e.preventDefault(); move(fwd ? renderer.sideToDir(1, sim) : 1); }
+  else if (['ArrowLeft', 'a', 'A'].includes(k)) { e.preventDefault(); move(fwd ? renderer.sideToDir(-1, sim) : -1); }
 });
 window.addEventListener('pointerdown', (e) => {
-  if (e.target.closest && e.target.closest('button')) return;
+  if (e.target.closest && e.target.closest('button, input, #settings')) return;
   if (!playing) { start(); return; }
   if (sim.state === 'won') return;
-  move(e.clientY < window.innerHeight / 2 ? 1 : -1);
+  if (renderer.camMode === 'forward') move(renderer.sideToDir(e.clientX < window.innerWidth / 2 ? -1 : 1, sim));
+  else move(e.clientY < window.innerHeight / 2 ? 1 : -1);
 }, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (!playing) return;
@@ -193,7 +236,7 @@ function frame(now) {
 }
 
 window.__game = {
-  get sim() { return sim; }, renderer, clock, hud, opt, setCam,
+  get sim() { return sim; }, renderer, clock, hud, opt, setCam, settings, applySettings,
   get music() { return music; }, start, newRun,
 };
 

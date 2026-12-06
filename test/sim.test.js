@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Sim, makeFish, makeShark, dirAt, wrap } from '../src/sim/sim.js';
+import { Sim, makeFish, makeShark, dirAt, wrap, speedOf } from '../src/sim/sim.js';
 import { Bot, runBot } from '../src/sim/bot.js';
 import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
@@ -60,9 +60,9 @@ test('(a) on-beat moves change streams; off-beat moves flounder and drop tempo',
 
 test('timing window respects the 90ms minimum at high tempo', () => {
   const { sim } = arena({ n: 4, ring: 1 });
-  sim.bpm = 160; sim.speedMul = 3; // 480 effective bpm: 0.22 beats would be only 27ms
+  sim.bpm = 170; // 0.22 beats would be only 78ms here
   const w = sim.windowBeats();
-  assert.ok(Math.abs(w - (0.09 * 480) / 60) < 1e-9);
+  assert.ok(Math.abs(w - (0.09 * 170) / 60) < 1e-9);
 });
 
 test('tempo creeps up slowly and caps', () => {
@@ -137,7 +137,8 @@ test('starvation restarts the map', () => {
 
 test('(d) resting blowfish wake up (with a telegraph) if the player dawdles', () => {
   const sim = new Sim({ seed: 5 });
-  const fish = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest');
+  const fish = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest' && !c.noWake);
+  const sleepers = sim.activeStorm.state.creatures.filter((c) => c.noWake);
   assert.ok(fish.length >= 4);
   const wakes = fish.map((f) => f.wakeAt).sort((a, b) => a - b);
   assert.ok(wakes[0] >= 24 && wakes[wakes.length - 1] <= 48 * 1.5, `wake ${wakes}`);
@@ -150,6 +151,7 @@ test('(d) resting blowfish wake up (with a telegraph) if the player dawdles', ()
   assert.ok(seen.has('wakeWarn'));
   assert.ok(seen.has('wake'));
   assert.ok(fish.every((f) => f.state === 'armed' || !f.alive));
+  assert.ok(sleepers.every((f) => f.state === 'rest'), 'safe-lane fish never arm');
 });
 
 test('streams reverse with a telegraph and creatures follow the current', () => {
@@ -167,21 +169,24 @@ test('streams reverse with a telegraph and creatures follow the current', () => 
 });
 
 test('(e) jump view: enter, cancel, enter, launch → always lands in another storm', () => {
+  const flights = [];
   for (let seed = 1; seed <= 25; seed++) {
-    const sim = new Sim({ seed });
+    const sim = new Sim({ seed, prepScale: seed % 3 === 0 ? 2 : 1 });
     const storm = sim.activeStorm;
     storm.state.creatures = [];
+    const bpm0 = sim.bpm, beat0 = sim.beat;
     const rng = mulberry32(seed);
     // walk to the outer stream
     while (sim.player.ring < storm.n - 1) { sim.input(1, sim.beat); sim.step(1); }
     sim.input(1, sim.beat); sim.step(1);
     assert.equal(sim.player.mode, 'jump', 'entered jump view');
-    assert.equal(sim.speedMul, CFG.jumpMul);
+    assert.ok(Math.abs(sim.bpm - bpm0 * Math.pow(1 + CFG.creepPerBeat, sim.beat - beat0)) < 1e-6, 'jump view never touches the tempo');
+    assert.equal(sim.moveScale, sim.speedScale * sim.prepScale);
     if (seed % 2) {
       sim.input(-1, sim.beat); sim.step(1);
       assert.equal(sim.player.mode, 'stream');
       assert.equal(sim.player.ring, storm.n - 1);
-      assert.equal(sim.speedMul, 1);
+      assert.equal(sim.moveScale, sim.speedScale);
       sim.input(1, sim.beat); sim.step(1);
       assert.equal(sim.player.mode, 'jump');
     }
@@ -193,8 +198,12 @@ test('(e) jump view: enter, cancel, enter, launch → always lands in another st
     assert.equal(sim.player.mode, 'stream', `seed ${seed} landed`);
     assert.notEqual(sim.activeId, storm.id);
     assert.equal(sim.player.ring, sim.activeStorm.n - 1);
-    assert.equal(sim.speedMul, 1);
+    const flightBeats = b;
+    assert.ok(flightBeats <= 14, `seed ${seed}: flight took ${flightBeats} beats`);
+    flights.push(flightBeats);
   }
+  flights.sort((a, b) => a - b);
+  assert.ok(flights[flights.length >> 1] <= 8, `median flight ${flights}`);
 });
 
 test('(e) off-beat outward from the outer stream is a stumble, not a jump', () => {
@@ -205,7 +214,7 @@ test('(e) off-beat outward from the outer stream is a stumble, not a jump', () =
   sim.step(2);
   assert.equal(sim.player.mode, 'stream');
   assert.equal(sim.player.ring, 2);
-  assert.equal(sim.speedMul, 1);
+  assert.equal(sim.moveScale, sim.speedScale);
 });
 
 test('there are always 3+ storms within launch range', () => {
@@ -292,4 +301,53 @@ test('a sloppy "human" bot (off-beat presses, hesitation) still wins', () => {
     runBot(sim, new Bot({ missRate: 0.06, lazy: 0.2, seed }), 12000);
     assert.equal(sim.state, 'won', `seed ${seed}`);
   }
+});
+
+test('speed sliders: movement scales, the beat does not; no tunnelling at 4x', () => {
+  for (const speedScale of [0.5, 2, 4]) {
+    const { sim, storm } = arena({ n: 4, ring: 1, angle: 0, dirs: [1, 1, 1, 1] });
+    sim.speedScale = speedScale;
+    const a0 = sim.player.angle;
+    sim.step(1);
+    const expect = (CFG.playerSpeed * speedScale) / sim.player.r;
+    assert.ok(Math.abs(sim.player.angle - a0 - expect) < 1e-6, `angular speed at ${speedScale}x`);
+    assert.equal(sim.bpm > CFG.baseBpm, true);
+    // a head-on armed fish must still be hit, not skipped over
+    const bomb = makeFish(1, sim.player.angle + 1.2, 'armed');
+    storm.state.streams[1].dir = 1;
+    storm.state.creatures.push(bomb);
+    sim.step(14 / speedScale);
+    assert.ok(sim.drainEvents().some((e) => e.type === 'death'), `collision at ${speedScale}x`);
+  }
+  // whole games still winnable at the extremes
+  for (const speedScale of [0.5, 4]) {
+    const sim = new Sim({ seed: 2, speedScale });
+    runBot(sim, new Bot(), 12000);
+    assert.equal(sim.state, 'won', `won at ${speedScale}x`);
+  }
+});
+
+test('blowfish (resting and armed) all drift at the same slow speed', () => {
+  const sim = new Sim({ seed: 9 });
+  for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+    const s = sim.world.cell(i, j);
+    if (!s) continue;
+    sim.materialize(s);
+    for (const c of s.state.creatures) if (c.kind === 'fish') assert.equal(speedOf(c), CFG.fishSpeed);
+    // a safe lane exists: no armed fish in it
+    assert.ok(!s.state.creatures.some((c) => c.kind === 'fish' && c.state === 'armed' && c.ring === s.state.safe));
+  }
+  assert.ok(CFG.fishSpeed >= 0.07 * CFG.playerSpeed && CFG.fishSpeed <= 0.1 * CFG.playerSpeed);
+});
+
+test('launch-prep speed multiplies movement only in jump view', () => {
+  const sim = new Sim({ seed: 4, prepScale: 3 });
+  sim.activeStorm.state.creatures = [];
+  assert.equal(sim.moveScale, sim.speedScale);
+  while (sim.player.ring < sim.activeStorm.n - 1) { sim.input(1, sim.beat); sim.step(1); }
+  sim.input(1, sim.beat); sim.step(1);
+  assert.equal(sim.moveScale, sim.speedScale * 3);
+  const bpm = sim.bpm;
+  sim.step(1);
+  assert.ok(sim.bpm >= bpm, 'tempo untouched');
 });

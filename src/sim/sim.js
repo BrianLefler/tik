@@ -50,7 +50,7 @@ export function moverXY(m, storm) {
 }
 
 export function speedOf(c) {
-  if (c.kind === 'fish') return c.state === 'armed' ? CFG.fishArmedSpeed : CFG.fishRestSpeed;
+  if (c.kind === 'fish') return CFG.fishSpeed;
   return c.speed;
 }
 export function radiusOf(c) {
@@ -73,15 +73,27 @@ export function makeShark(role, ring, angle, size) {
 }
 
 export class Sim {
-  constructor({ seed = 1, beat = 0 } = {}) {
+  constructor({ seed = 1, beat = 0, speedScale = CFG.defaultSpeedScale, prepScale = CFG.defaultPrepScale } = {}) {
     this.seed = seed >>> 0;
+    this.speedScale = speedScale; // global movement multiplier (not the tempo)
+    this.prepScale = prepScale;   // extra movement multiplier while in jump view
     this.beat = beat;       // monotonic world beat clock (never reset)
     this.events = [];
     this.totalDeaths = 0;
     this.resetRun();
   }
 
-  get effBpm() { return this.bpm * this.speedMul; }
+  get effBpm() { return this.bpm; }
+  /** true while orbiting outside the storm (or gliding to/from that orbit) */
+  get inJumpView() {
+    const p = this.player;
+    if (p.mode === 'jump') return true;
+    if (p.mode !== 'glide' || !p.glide) return false;
+    const n = this.activeStorm.n;
+    return p.glide.toRing >= n || p.glide.fromRing >= n;
+  }
+  /** movement multiplier right now */
+  get moveScale() { return this.speedScale * (this.player.mode === 'jump' ? this.prepScale : 1); }
   get activeStorm() { return this.world.byId(this.activeId); }
 
   emit(type, data = {}) { this.events.push({ type, beat: this.beat, ...data }); }
@@ -92,7 +104,6 @@ export class Sim {
     this.world = new World(this.seed);
     this.rng = mulberry32(hash(this.seed, 4242));
     this.bpm = CFG.baseBpm;
-    this.speedMul = 1;
     this.hunger = CFG.hungerStart;
     this.combo = 0;
     this.bestCombo = 0;
@@ -124,47 +135,80 @@ export class Sim {
       if (k > 0 && !storm.first && rng() < 0.55) dir = -dir;
       streams.push({ dir, nextRev: Infinity });
     }
+    // One "safe lane" per storm never holds an armed blowfish (its resting fish
+    // never wake), so a survivable route always exists.
+    const safe = storm.first ? 1 : irange(rng, 0, n - 1);
     const creatures = [];
-    const place = (ring, avoidAngle) => {
+    const free = (ring, a, gap = 1.7) => !creatures.some((c) => c.ring === ring && Math.abs(angDiff(c.angle, a)) * ringRadiusN(ring) < gap);
+    const add = (ring, a, state = 'rest') => {
+      a = wrap(a);
+      if (state === 'armed' && ring === safe) state = 'rest';
+      if (!free(ring, a)) return null;
+      const f = makeFish(ring, a, state);
+      if (ring === safe) f.noWake = true;
+      creatures.push(f);
+      return f;
+    };
+    const scatter = (ring, state, avoid) => {
       for (let tries = 0; tries < 30; tries++) {
         const a = rng() * TAU;
-        const r = ringRadiusN(ring);
-        if (avoidAngle !== undefined && Math.abs(angDiff(a, avoidAngle)) * r < 4) continue;
-        if (creatures.some((c) => c.ring === ring && Math.abs(angDiff(c.angle, a)) * r < 2.2)) continue;
-        return a;
+        if (avoid !== undefined && Math.abs(angDiff(a, avoid)) * ringRadiusN(ring) < 5) continue;
+        if (free(ring, a, 2.4)) return add(ring, a, state);
       }
-      return rng() * TAU;
+      return null;
     };
     if (storm.first) {
-      // Gentle tutorial storm: resting fish, one armed fish far from the start.
+      // Gentle tutorial storm: a short barrier with a gap, pickups around it.
       const start = Math.PI / 2;
-      for (let k = 0; k < 6; k++) {
-        const ring = k % n;
-        creatures.push(makeFish(ring, place(ring, ring === 1 ? start : undefined)));
-      }
-      creatures.push(makeFish(n - 1, wrap(start + Math.PI), 'armed'));
+      const gate = wrap(start + Math.PI);
+      add(0, gate, 'armed');
+      add(2, gate, 'armed');
+      add(1, gate + 0.35);                    // pickup in the gap, just past the gate
+      for (let k = 0; k < 6; k++) scatter(k % n, 'rest', start);
     } else {
-      const fishN = Math.round(n * 1.25 + 2 + rng() * 2);
-      const armedFrac = Math.min(0.45, 0.12 + 0.07 * d);
-      for (let k = 0; k < fishN; k++) {
-        const ring = irange(rng, 0, n - 1);
-        creatures.push(makeFish(ring, place(ring), rng() < armedFrac ? 'armed' : 'rest'));
+      // Gates: walls of armed fish across adjacent lanes with at least one gap,
+      // pickups tucked just behind them.
+      const gates = 1 + Math.floor(n / 3) + (d > 2.5 ? 1 : 0);
+      const theta0 = rng() * TAU;
+      for (let g = 0; g < gates; g++) {
+        const theta = theta0 + ((g + 0.2 + rng() * 0.6) / gates) * TAU;
+        const len = Math.min(n, 2 + irange(rng, 0, Math.min(3, n - 1)));
+        const s0 = irange(rng, 0, n - len);
+        const gapRing = s0 + irange(rng, 0, len - 1);
+        for (let k = s0; k < s0 + len; k++) {
+          if (k === gapRing || k === safe) continue;
+          add(k, theta + (rng() - 0.5) * 0.08 / Math.max(1, k), 'armed');
+        }
+        const rg = ringRadiusN(gapRing);
+        const sgn = streams[gapRing].dir;
+        add(gapRing, theta + sgn * 1.9 / rg);     // in the gap, just past the wall
+        const behind = Math.min(n - 1, Math.max(0, gapRing + (rng() < 0.5 ? 1 : -1)));
+        if (behind !== gapRing) add(behind, theta + streams[behind].dir * 2.6 / ringRadiusN(behind));
+      }
+      // scatter scaled by lane circumference
+      for (let k = 0; k < n; k++) {
+        const circ = TAU * ringRadiusN(k);
+        const food = Math.round((circ / 15) * (0.7 + rng() * 0.6));
+        for (let i = 0; i < food; i++) scatter(k, 'rest');
+        if (k === safe) continue;
+        const bombs = Math.floor((circ / 30) * Math.min(1.6, 0.35 + 0.22 * d) + rng());
+        for (let i = 0; i < bombs; i++) scatter(k, 'armed');
       }
       if (n >= 3) {
         const juvN = (rng() < 0.75 ? 1 : 0) + (d > 2.5 && rng() < 0.4 ? 1 : 0);
         for (let k = 0; k < juvN; k++) {
           const ring = irange(rng, 0, n - 1);
-          creatures.push(makeShark('juv', ring, place(ring), range(rng, 0.55, 0.8)));
+          creatures.push(makeShark('juv', ring, rng() * TAU, range(rng, 0.55, 0.8)));
         }
         const predN = d >= 1.9 && rng() < Math.min(0.8, 0.35 + 0.12 * d) ? (d > 3.5 && rng() < 0.3 ? 2 : 1) : 0;
         for (let k = 0; k < predN; k++) {
           const ring = irange(rng, 0, n - 1);
-          creatures.push(makeShark('pred', ring, place(ring), range(rng, 1.3, 1.75)));
+          creatures.push(makeShark('pred', ring, rng() * TAU, range(rng, 1.3, 1.75)));
         }
       }
     }
     for (const c of creatures) [c.x, c.y] = moverXY(c, storm);
-    storm.state = { streams, creatures, entered: false, d, rngSeed: hash(this.seed, storm.i, storm.j, 7) };
+    storm.state = { streams, creatures, entered: false, d, safe, rngSeed: hash(this.seed, storm.i, storm.j, 7) };
     return storm;
   }
 
@@ -182,7 +226,7 @@ export class Sim {
       const rng = mulberry32(st.rngSeed);
       // wake timers: staggered, faster deeper into the world and the more storms visited
       const scale = storm.first ? 1.4 : Math.max(0.6, 1 - 0.05 * st.d - 0.02 * this.visited.size);
-      const resting = st.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest');
+      const resting = st.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest' && !c.noWake);
       resting.forEach((c, idx) => {
         const lo = 24 * scale, hi = 48 * scale;
         const t = lo + (hi - lo) * ((idx + rng()) / Math.max(1, resting.length));
@@ -193,11 +237,12 @@ export class Sim {
       });
     }
     // Arrival grace: shove threats away from the entry point.
+    const dHere = dirAt(storm, Math.min(ring, storm.n - 1), this.beat);
     for (const c of st.creatures) {
       if (!isThreat(c) || !c.alive) continue;
-      if (Math.abs(c.ring - ring) <= 1 && Math.abs(angDiff(c.angle, angle)) * p.r < 5) {
-        c.angle = wrap(c.angle + Math.PI); [c.x, c.y] = moverXY(c, storm);
-      }
+      const arc = angDiff(angle, c.angle) * dHere * p.r; // >0: ahead of us
+      const near = c.ring === ring ? arc > -3 && arc < 12 : Math.abs(c.ring - ring) === 1 && Math.abs(arc) < 5;
+      if (near) { c.angle = wrap(c.angle + Math.PI); [c.x, c.y] = moverXY(c, storm); }
     }
     if (!initial) this.emit('arrive', { storm: storm.id });
   }
@@ -242,7 +287,6 @@ export class Sim {
     if (to >= storm.n) {
       startGlide(p, storm, storm.n);
       p.mode = 'glide';
-      this.speedMul = CFG.jumpMul;
       this.emit('jumpEnter', { storm: storm.id });
       return j;
     }
@@ -270,7 +314,6 @@ export class Sim {
     const storm = this.activeStorm;
     startGlide(p, storm, storm.n - 1);
     p.mode = 'glide';
-    this.speedMul = 1;
     this.emit('jumpCancel', {});
   }
 
@@ -284,7 +327,7 @@ export class Sim {
     let best = null;
     for (const s of this.world.stormsNear(p.x, p.y, CFG.launchRange)) {
       if (s.id === origin.id) continue;
-      const R = s.outerR + 0.3;
+      const R = s.outerR + CFG.aimTolerance;
       const ox = s.cx - p.x, oy = s.cy - p.y;
       const t = ox * hx + oy * hy;
       if (t <= 0) continue;
@@ -318,10 +361,14 @@ export class Sim {
   step(dtBeats) {
     if (!(dtBeats > 0)) return;
     const end = this.beat + dtBeats;
+    // substep so nothing moves more than ~0.12 units relative to anything else
+    const k = this.speedScale * Math.max(1, this.prepScale);
+    const fastest = Math.max((CFG.juvSpeed + CFG.playerSpeed) * k, CFG.launchSpeed * this.speedScale);
+    const maxSub = Math.min(0.05, 0.12 / fastest);
     let guard = 0;
-    while (this.beat < end - 1e-9 && guard++ < 100000) {
+    while (this.beat < end - 1e-9 && guard++ < 1000000) {
       const nextInt = Math.floor(this.beat + 1e-9) + 1;
-      const next = Math.min(end, nextInt, this.beat + 0.05);
+      const next = Math.min(end, nextInt, this.beat + maxSub);
       const dt = next - this.beat;
       this._sub(dt);
       this.beat = Math.abs(next - nextInt) < 1e-9 ? nextInt : next;
@@ -333,20 +380,21 @@ export class Sim {
     const p = this.player;
     const storm = this.activeStorm;
     const st = storm.state;
-    this.runSecs += (dt * 60) / this.effBpm;
-    this.runBeats += dt / this.speedMul;
+    this.runSecs += (dt * 60) / this.bpm;
+    this.runBeats += dt;
+    const ms = this.moveScale;
 
     // --- player movement
     switch (p.mode) {
       case 'stream':
       case 'glide': {
-        const done = advanceMover(p, storm, CFG.playerSpeed, dt, this.beat);
+        const done = advanceMover(p, storm, CFG.playerSpeed * ms, dt, this.beat);
         if (done) p.mode = p.ring >= storm.n ? 'jump' : 'stream';
         [p.x, p.y] = moverXY(p, storm);
         break;
       }
       case 'jump':
-        advanceMover(p, storm, CFG.orbitSpeed, dt, this.beat);
+        advanceMover(p, storm, CFG.playerSpeed * ms, dt, this.beat);
         [p.x, p.y] = moverXY(p, storm);
         break;
       case 'flounder': {
@@ -357,7 +405,7 @@ export class Sim {
         const lean = Math.sin(Math.PI * k) * 0.42 * f.dir;
         const thrash = Math.sin(f.t * 40) * 0.12 * Math.sin(Math.PI * k);
         p.r = f.fromR + (baseR - f.fromR) * smooth(Math.min(1, k * 3)) + lean + thrash;
-        p.angle += (dirAt(storm, f.ring, this.beat) * 0.35 * CFG.playerSpeed / p.r) * dt;
+        p.angle += (dirAt(storm, f.ring, this.beat) * 0.35 * CFG.playerSpeed * ms / p.r) * dt;
         [p.x, p.y] = moverXY(p, storm);
         if (f.t >= 1) {
           p.ring = f.ring; p.r = baseR; p.flounder = null; p.mode = f.returnMode;
@@ -368,21 +416,23 @@ export class Sim {
         const f = p.flight;
         f.t += dt;
         const tgt = this.world.byId(f.targetId);
-        if (!f.direct) {
+        {
+          // home on the chosen storm: gentle aim assist for near misses, and the
+          // jet stream bends a wild launch into the nearest storm
           const want = Math.atan2(tgt.cy - p.y, tgt.cx - p.x);
           const cur = Math.atan2(p.hy, p.hx);
-          const turn = CFG.homingTurn * (1 + f.t * 0.15) * dt;
+          const turn = CFG.homingTurn * this.speedScale * (f.direct ? 1.5 : 1) * (1 + f.t * 0.3) * dt;
           const dd = angDiff(cur, want);
           const na = cur + Math.max(-turn, Math.min(turn, dd));
           p.hx = Math.cos(na); p.hy = Math.sin(na);
         }
-        p.x += p.hx * CFG.launchSpeed * dt;
-        p.y += p.hy * CFG.launchSpeed * dt;
+        const fs = CFG.launchSpeed * this.speedScale;
+        p.x += p.hx * fs * dt;
+        p.y += p.hy * fs * dt;
         // arrive at any storm other than the origin
         for (const s of this.world.stormsNear(p.x, p.y, 2)) {
           if (s.id === f.originId) continue;
           if (Math.hypot(s.cx - p.x, s.cy - p.y) <= s.outerR + 0.3) {
-            this.speedMul = 1;
             p.flight = null;
             this.enterStorm(s, s.n - 1, Math.atan2(p.y - s.cy, p.x - s.cx));
             return; // storm switched; next substep continues
@@ -398,7 +448,7 @@ export class Sim {
     // --- creatures
     for (const c of st.creatures) {
       if (!c.alive) continue;
-      advanceMover(c, storm, speedOf(c), dt, this.beat);
+      advanceMover(c, storm, speedOf(c) * ms, dt, this.beat);
       [c.x, c.y] = moverXY(c, storm);
     }
 
@@ -407,7 +457,7 @@ export class Sim {
 
     // --- hunger
     if (this.state === 'play' && p.mode !== 'dead') {
-      this.hunger -= CFG.hungerDrainPerBeat * dt / this.speedMul;
+      this.hunger -= CFG.hungerDrainPerBeat * dt;
       if (this.hunger <= 0) { this.hunger = 0; this.die('starved'); }
     }
     if (p.mode === 'dead' && p.deadT >= CFG.deathBeats) {
@@ -489,7 +539,7 @@ export class Sim {
     const storm = this.activeStorm;
     const st = storm.state;
     this.emit('beat', { n: k });
-    if (this.speedMul === 1 && this.state === 'play' && p.mode !== 'dead') {
+    if (this.state === 'play' && p.mode !== 'dead') {
       this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
     }
     // stream reversals (telegraphed)
@@ -561,8 +611,7 @@ export class Sim {
       // armed blowfish avoidance (imperfect)
       for (const f of cs) {
         if (f.kind !== 'fish' || f.state !== 'armed' || !f.alive || f.ring !== t) continue;
-        const rel = dT * (s.speed - CFG.fishArmedSpeed);
-        const ahead = wrap((f.angle - s.angle) * Math.sign(rel || 1)) * rT;
+        const ahead = wrap((f.angle - s.angle) * dT) * rT; // rivals are always faster than fish
         if (ahead < 3.5 && rng() < 0.75) score -= 3;
       }
       score += rng() * 0.3;

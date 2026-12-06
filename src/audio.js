@@ -50,7 +50,7 @@ export class Music {
     this.delaySend.connect(this.delay);
 
     this.noise = this.makeNoise();
-    this.bpm = 84; this.speedMul = 1;
+    this.bpm = 84;
     this.wowUntil = 0; this.wowStart = 0;
     this.padVoices = [];
     this.muted = false;
@@ -237,7 +237,6 @@ export class Music {
   onStep(step, t, spb, state) {
     this.spb = spb;
     const bpm = state.bpm;
-    const jump = state.speedMul > 1;
     this.intensity = Math.max(0, Math.min(1, (bpm - 84) / 70));
     const s16 = step % 16;          // position in the bar
     const beatInBar = Math.floor(s16 / 4);
@@ -245,15 +244,6 @@ export class Music {
     const beat = Math.floor(step / 4);
     const chord = CHORDS[Math.floor(beat / 8) % CHORDS.length];
     const L = (min) => bpm >= min;
-
-    if (jump) {
-      // airy 3x-speed groove while choosing a storm
-      if (sub === 0) this.kick(t, beatInBar % 2 === 0 ? 0.75 : 0.45);
-      if (sub === 2) this.hat(t, 0.1);
-      if (sub === 0 && beat % 8 === 0) this.pad(t, chord, spb * 8, 0.04);
-      if (sub === 0 && beat % 2 === 0) this.pluck(t, chord.root + 24 + chord.tones[(beat / 2) % 5], 0.06, 0.4);
-      return;
-    }
 
     // kick: every beat (strong beat 1)
     if (sub === 0) this.kick(t, beatInBar === 0 ? 1 : 0.85);

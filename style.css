@@ -137,3 +137,17 @@ html, body {
   #title .panel h1 { font-size: 26vw; }
   .cta { font-size: 14px; letter-spacing: 0.22em; }
 }
+
+#settings { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 30; background: rgba(6, 4, 4, 0.35); }
+#settings .sheet {
+  width: min(420px, 92vw); background: rgba(16, 11, 10, 0.88); border-radius: 18px; padding: 18px 20px 22px;
+  box-shadow: 0 20px 70px rgba(0,0,0,0.6), inset 0 0 0 1px rgba(255,255,255,0.08); backdrop-filter: blur(12px);
+}
+.sheet-head { display: flex; justify-content: space-between; align-items: center; letter-spacing: 0.35em; font-size: 13px; color: var(--dim); margin-bottom: 8px; }
+.row-label { margin-top: 16px; font-size: 14px; letter-spacing: 0.06em; display: flex; gap: 8px; align-items: baseline; }
+.row-label span { color: var(--cyan); font-weight: 600; }
+.row-label small { color: var(--dim); }
+.row-hint { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+.seg { display: flex; gap: 6px; margin-top: 8px; }
+.seg .pill.on { border-color: var(--cyan); color: var(--cyan); background: rgba(80, 200, 230, 0.12); }
+#settings input[type=range] { width: 100%; margin-top: 8px; accent-color: #7fe6f5; }

@@ -23,6 +23,7 @@ export class Bot {
     // "human" imperfections (0 = perfect autopilot)
     this.missRate = opts.missRate || 0;   // chance a move lands off-beat
     this.lazy = opts.lazy || 0;           // chance to hesitate on a beat
+    this.margin = opts.margin || 0;       // penalty for passing close to a threat in our lane (early dodges)
     this.rng = mulberry32(opts.seed || 1);
     this.jumpBeats = 0;
     this.stormBeats = 0;
@@ -36,6 +37,7 @@ export class Bot {
   }
 
   decide(sim) {
+    this.k = sim.speedScale;
     if (sim.state !== 'play') return 0;
     if (this.lazy && this.rng() < this.lazy) return 0;
     const p = sim.player;
@@ -91,7 +93,7 @@ export class Bot {
           if (to >= 0 && to < storm.n && !m.glide) startGlide(m, storm, to);
         }
         if (k >= wakeStep) fake.state = 'armed';
-        advanceMover(m, storm, speedOf(fake), DT, b);
+        advanceMover(m, storm, speedOf(fake) * this.k, DT, b);
         [xs[k], ys[k]] = moverXY(m, storm);
         rs[k] = m.r; angs[k] = m.angle;
       }
@@ -129,7 +131,7 @@ export class Bot {
     const m = cloneMover(p);
     const beat0 = sim.beat;
     let score = 0;
-    const eaten = new Set();
+    const eaten = new Set(), close = new Set();
     for (let i = 0; i < seq.length; i++) if (seq[i] !== 0) score -= 0.02 * (i + 1);
     for (let k = 1; k <= STEPS; k++) {
       const tb = (k - 1) * DT;
@@ -138,7 +140,7 @@ export class Bot {
         const from = m.glide ? m.glide.toRing : m.ring;
         startGlide(m, storm, from + seq[mi]);
       }
-      advanceMover(m, storm, CFG.playerSpeed, DT, beat0 + tb);
+      advanceMover(m, storm, CFG.playerSpeed * this.k, DT, beat0 + tb);
       const [x, y] = moverXY(m, storm);
       for (const pr of preds) {
         if (eaten.has(pr)) continue;
@@ -150,6 +152,9 @@ export class Bot {
           if (threat) return -1000 + k;
           eaten.add(pr);
           score += this.foodValue(pr.c) * (1 - 0.01 * k) * 2;
+        } else if (this.margin && threat && !close.has(pr) && Math.abs(pr.rs[k] - m.r) < 0.6 && d2 < 2.6 * 2.6) {
+          // a cautious player leaves a lane early rather than shaving past a threat
+          close.add(pr); score -= this.margin;
         } else if (threat && pr.c.kind === 'shark') {
           // predators may hop into our stream: keep clear of the adjacent one
           if (Math.abs(pr.rs[k] - m.r) < 1.3 && d2 < 2.2 * 2.2) score -= 30;
@@ -168,7 +173,7 @@ export class Bot {
         if (eaten.has(pr) || !isFood(pr.c)) continue;
         const v = this.foodValue(pr.c);
         if (v <= 0) continue;
-        const T = this.reachTime(storm, ring, ang, pr.finalRing, pr.finalAngle, speedOf(pr.c), beatH);
+        const T = this.reachTime(storm, ring, ang, pr.finalRing, pr.finalAngle, speedOf(pr.c) * this.k, beatH);
         if (pr.c.kind === 'fish' && pr.c.wakeAt - beatH < T + 2) continue;
         const f = v * Math.exp(-T / 10);
         bestF = Math.max(bestF, f); sumF += f;
@@ -184,7 +189,7 @@ export class Bot {
       if (!threat) continue;
       if (Math.abs(pr.rs[STEPS] - rr) > 0.6) continue;
       const dC = dirAt(storm, pr.finalRing, beatH);
-      const wRel = (dMe * CFG.playerSpeed - dC * speedOf({ kind: c.kind, state: 'armed', speed: c.speed })) / rr; // our angular speed relative to it
+      const wRel = this.k * (dMe * CFG.playerSpeed - dC * speedOf(c)) / rr; // our angular speed relative to it
       if (Math.abs(wRel) < 1e-4) continue;
       const gap = wrap((pr.angs[STEPS] - ang) * Math.sign(wRel));
       const tc = gap / Math.abs(wRel);
@@ -200,7 +205,7 @@ export class Bot {
   interceptTime(storm, pr, pa, fr, fa, fv, beat) {
     const n = storm.n;
     const om = [];
-    for (let q = 0; q < n; q++) om.push((dirAt(storm, q, beat) * CFG.playerSpeed) / ringRadius(storm, q));
+    for (let q = 0; q < n; q++) om.push((dirAt(storm, q, beat) * CFG.playerSpeed * this.k) / ringRadius(storm, q));
     const wf = (dirAt(storm, fr, beat) * fv) / ringRadius(storm, fr);
     const rf = ringRadius(storm, fr);
     const relF = om[fr] - wf;
@@ -225,12 +230,12 @@ export class Bot {
 
   /** Rough beats needed to intercept a target moving on ring fr at angle fa. */
   reachTime(storm, pr, pa, fr, fa, fv, beat) {
-    if (fv > CFG.playerSpeed * 0.9) return this.interceptTime(storm, pr, pa, fr, fa, fv, beat);
+    if (fv > CFG.playerSpeed * this.k * 0.9) return this.interceptTime(storm, pr, pa, fr, fa, fv, beat);
     let best = Infinity;
     const wf = (dirAt(storm, fr, beat) * fv) / ringRadius(storm, fr);
     for (let k = 0; k < storm.n; k++) {
       const changes = Math.abs(pr - k) + Math.abs(k - fr);
-      const wp = (dirAt(storm, k, beat) * CFG.playerSpeed) / ringRadius(storm, k);
+      const wp = (dirAt(storm, k, beat) * CFG.playerSpeed * this.k) / ringRadius(storm, k);
       const rel = wp - wf;
       if (Math.abs(rel) < 1e-3) { if (k === fr && Math.abs(angDiff(pa, fa)) < 0.1) best = Math.min(best, changes); continue; }
       const gap = wrap((fa - pa) * Math.sign(rel));
