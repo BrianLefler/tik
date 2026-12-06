@@ -6,10 +6,11 @@
 // target that becomes the scene background; a sky dome supplies the horizon.
 import * as THREE from 'three';
 import { CFG } from '../sim/config.js';
+import { lanePerimeter } from '../sim/geom.js';
 
 export const MAXL = 12;  // lanes + launch orbit (phases) / lane boundaries, packed 4 per texel
 export const GRID = 28;  // storm-data window: GRID x GRID world cells around the camera
-const TPC = 8;           // texels per cell: A, B, 3x lane phases, 3x boundary phases
+const TPC = 9;           // texels per cell: A, B, 3x lane phases, 3x boundary phases, E (ellipse)
 const FLOW_STORMS = 6;   // nearest storms that swirl the deck
 
 const vert = /* glsl */ `
@@ -31,10 +32,14 @@ uniform vec3 uCam;          // camera position in sim coords (x, y, height) for 
 uniform float uFadeNear, uFadeFar;
 uniform vec3 uHaze;
 uniform int uCount;                    // flow storms
-uniform vec4 uFlow[${FLOW_STORMS}];    // cx, cy, outerR, spin of the nearest storms (deck swirl)
+uniform vec4 uFlow[${FLOW_STORMS}];    // cx, cy, outer semi-major axis, spin of the nearest storms (deck swirl)
+uniform vec4 uFlowE[${FLOW_STORMS}];   // cos(rot), sin(rot), minor/major axis ratio
 // Storm data for every cell in a GRID x GRID window (no capacity limit, no pop-in):
-// per cell TPC texels: A = (cx, cy, outerR or -1, spin), B = (palette, active, n, dirMask),
-// then lane phases (index n = launch orbit) and boundary (billow) phases, 4 per texel.
+// per cell TPC texels: A = (cx, cy, outer semi-major or -1, spin), B = (palette, active, n, dirMask),
+// then lane phases (index n = launch orbit) and boundary (billow) phases, 4 per texel,
+// then E = (ring-0 semi-axes a, b, orientation, ring-0 mean radius).
+// Storms are ellipses: every lane is the curve a constant distance outside ring 0, and
+// a pixel's lane coordinates are (t = ellipse parameter, r = ringR0 + offset).
 uniform highp sampler2D uStorms;
 uniform vec2 uOrigin;                  // world cell index of texel column/row 0
 uniform float uCell;
@@ -87,11 +92,17 @@ vec2 flow(vec2 p, float t) {
   for (int i = 0; i < ${FLOW_STORMS}; i++) {
     if (i >= uCount) break;
     vec4 s = uFlow[i];
+    vec4 e = uFlowE[i];
     vec2 d = q - s.xy;
-    float r = length(d);
+    // swirl in the storm's own (elliptical) frame: stretch to a circle, turn, squash back
+    vec2 l = vec2(e.x * d.x + e.y * d.y, -e.y * d.x + e.x * d.y);
+    l.y /= e.z;
+    float r = length(l);
     float R = s.z * 1.6 + 4.0;
     float inf = exp(-pow(r / R, 2.0) * 1.6);
-    q = s.xy + rot(-s.w * 0.15 * inf / (0.35 + r / R) * t) * d;
+    l = rot(-s.w * 0.15 * inf / (0.35 + r / R) * t) * l;
+    l.y *= e.z;
+    q = s.xy + vec2(e.x * l.x - e.y * l.y, e.y * l.x + e.x * l.y);
   }
   q.x -= zonal(p.y) * t * 0.55;
   return q;
@@ -122,6 +133,23 @@ vec3 deck(vec2 q, vec2 p) {
   return c;
 }
 
+// lane coordinates of local point l (storm frame) for a ring-0 ellipse with semi-axes a, b:
+// (t, r) from the nearest point on ring 0 (Newton), r = ringR0 + signed offset
+vec2 locateE(vec2 l, float a, float b) {
+  float t = atan(l.y * a, l.x * b);
+  for (int i = 0; i < 5; i++) {
+    float st = sin(t), ct = cos(t);
+    float g = (b * b - a * a) * st * ct + a * l.x * st - b * l.y * ct;
+    float gp = (b * b - a * a) * (ct * ct - st * st) + a * l.x * ct + b * l.y * st;
+    gp = abs(gp) < 1e-5 ? 1e-5 : gp;
+    t -= clamp(g / gp, -0.5, 0.5);
+  }
+  vec2 e = vec2(a * cos(t), b * sin(t));
+  vec2 nn = normalize(vec2(b * cos(t), a * sin(t)));
+  return vec2(t, uR0 + dot(l - e, nn));
+}
+float gMd;  // mean radius of ring 0 minus ringR0 (turns lane radii into mean radii for arc lengths)
+
 float pick(vec4 v, int c) { return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
 ivec2 gCell;
 float lanePhase(int i, int k) { return pick(texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 2 + k / 4, gCell.y), 0), k - (k / 4) * 4); }
@@ -149,7 +177,7 @@ vec3 laneTint(float dir, float k, float n, float var) {
 // streaky cloud texture of one lane, in its own rotating frame
 vec3 laneCloud(vec3 tint, float ang, float r, float ph, float k, float seed) {
   float rk = uR0 + k * uSp;
-  float Pk = max(3.0, floor(6.2831853 * rk / 2.6));
+  float Pk = max(3.0, floor(6.2831853 * (rk + gMd) / 2.6));
   float u = fract((ang - ph) / 6.2831853) * Pk;
   float v = (r - rk) / 0.34 + k * 7.31 + seed;
   float st = pfbm(vec2(u, v), Pk);
@@ -184,14 +212,24 @@ void main() {
     vec4 s = texelFetch(uStorms, ivec2(gCell.x * ${TPC}, gCell.y), 0);
     if (s.z <= 0.0) continue;
     vec4 sb = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 1, gCell.y), 0);
-    vec2 d = p - s.xy;
-    float r = length(d);
-    float rO = s.z + uGap;               // launch orbit radius
-    float Rv = rO + 3.0;                 // vortex influence
-    if (r > Rv * 1.5) continue;
     float n = sb.z;
+    float laneOut = uR0 + (n - 1.0) * uSp;
+    float rO = laneOut + uGap;           // launch orbit (lane radius)
+    float Rv = rO + 3.0;                 // vortex influence
+    vec2 d = p - s.xy;
+    if (length(d) > s.z - laneOut + Rv * 1.5) continue;
+    vec4 se = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 8, gCell.y), 0);
+    float cr = cos(se.z), sr = sin(se.z);
+    vec2 lp = vec2(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
+    float eN = length(lp / se.xy);       // 1 on ring 0, 0 at the centre
+    // outside ring 0: true offset coordinates; inside it (only the innermost lane's
+    // inner fringe and the eye) a smooth scaled-radial stand-in with no fold-overs
+    vec2 lc = eN >= 1.0 ? locateE(lp, se.x, se.y) : vec2(atan(lp.y * se.x, lp.x * se.y), uR0 + (eN - 1.0) * se.y);
+    float r = lc.y;                      // lane radius coordinate (offset from ring 0 + ringR0)
+    if (r > Rv * 1.5) continue;
+    gMd = se.w - uR0;
     float isAct = sb.y;
-    float ang = atan(d.y, d.x);
+    float ang = lc.x;                    // ellipse parameter
     float mask = sb.w;
     float outerDir = laneDir(mask, n - 1.0);
     vec3 tint = laneTint(outerDir, n - 1.0, n, sb.x);
@@ -215,7 +253,7 @@ void main() {
       float dHi = lo + 1.0 > n - 1.0 ? 0.0 : laneDir(mask, hiC);
       int bi = int(clamp(lo + 1.0, 0.0, 11.0));
       float phB = bndPhase(i, bi);
-      float rB = max(0.8, uR0 + B * uSp);
+      float rB = max(0.8, uR0 + B * uSp + gMd);           // mean radius of the boundary
       float NB = max(3.0, floor(6.2831853 * rB / 2.5));
       float cellA = 6.2831853 / NB;
       float aa = ang - phB;
@@ -267,7 +305,7 @@ void main() {
       if (edge < 0.5 && abs(shear) < 0.5) lane *= 1.0 - 0.22 * exp(-pow((qv.y + wisp * 0.6) / 0.22, 2.0));
       // kick ripple: on every beat a bright swell runs out from the eye through the lanes
       if (isAct > 0.5) {
-        float rw = uR0 * 0.6 + uBeatFrac * (s.z + 4.0) * 1.1;
+        float rw = uR0 * 0.6 + uBeatFrac * (laneOut + 4.0) * 1.1;
         lane *= 1.0 + 0.32 * (1.0 - uBeatFrac) * exp(-pow((rW - rw) / 0.9, 2.0));
       }
       float inL = smoothstep(-1.1, -0.6, flw);
@@ -278,7 +316,7 @@ void main() {
     float ob = exp(-pow(dO / (uSp * 0.35), 2.0));
     if (ob > 0.01) {
       float ph = lanePhase(i, int(n));
-      float Pk = max(4.0, floor(6.2831853 * rO / 1.9));
+      float Pk = max(4.0, floor(6.2831853 * (rO + gMd) / 1.9));
       float u = fract((ang - ph) / 6.2831853) * Pk;
       float st = pfbm(vec2(u, dO / 0.42 + 40.0), Pk);
       vec3 oc = mix(tint, vec3(0.92, 0.95, 1.0), 0.55) * (0.65 + 0.7 * st);
@@ -286,7 +324,7 @@ void main() {
       col = mix(col, oc, amt);
     }
     // eye
-    float eye = smoothstep(uR0 * 0.62, uR0 * 0.05, r);
+    float eye = smoothstep(0.62, 0.05, eN);
     col = mix(col, vec3(0.08, 0.05, 0.04), eye * 0.8);
   }
 
@@ -325,6 +363,7 @@ export function createClouds() {
     uHaze: { value: new THREE.Color(0.62, 0.45, 0.36) },
     uCount: { value: 0 },
     uFlow: { value: Array.from({ length: FLOW_STORMS }, () => new THREE.Vector4()) },
+    uFlowE: { value: Array.from({ length: FLOW_STORMS }, () => new THREE.Vector4(1, 0, 1, 0)) },
     uStorms: { value: null },
     uOrigin: { value: new THREE.Vector2() },
     uCell: { value: CFG.cell },
@@ -385,12 +424,18 @@ export function createClouds() {
         data[o] = st.cx; data[o + 1] = st.cy; data[o + 2] = st.outerR; data[o + 3] = st.spin;
         data[o + 4] = st.hue; data[o + 5] = st.id === activeId ? 1 : 0; data[o + 6] = st.n; data[o + 7] = L.mask;
         for (let k = 0; k < MAXL; k++) { data[o + 8 + k] = L.phase[k]; data[o + 20 + k] = L.bphase[k]; }
+        const ea = st.ea || CFG.ringR0, eb = st.eb || CFG.ringR0;
+        data[o + 32] = ea; data[o + 33] = eb; data[o + 34] = st.rot || 0; data[o + 35] = lanePerimeter(st, CFG.ringR0) / (2 * Math.PI);
       }
     }
     tex.needsUpdate = true;
     const n = Math.min(FLOW_STORMS, flow.length);
     uniforms.uCount.value = n;
-    for (let i = 0; i < n; i++) uniforms.uFlow.value[i].set(flow[i].cx, flow[i].cy, flow[i].outerR, flow[i].spin);
+    for (let i = 0; i < n; i++) {
+      const f = flow[i];
+      uniforms.uFlow.value[i].set(f.cx, f.cy, f.outerR, f.spin);
+      uniforms.uFlowE.value[i].set(Math.cos(f.rot || 0), Math.sin(f.rot || 0), (f.outerB || f.outerR) / f.outerR, 0);
+    }
     uniforms.uHi.value = hi;
     uniforms.uOrbit.value = orbit;
     uniforms.uSag.value = sag || 0;

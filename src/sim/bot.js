@@ -1,6 +1,7 @@
 // A pure autopilot. Call decide(sim) exactly on each integer beat; it returns
 // -1 (inward), 0 (stay) or +1 (outward). Used by Node tests and ?autoplay=1.
 import { CFG } from './config.js';
+import { lanePerimeter, TAU } from './geom.js';
 import { mulberry32 } from './rng.js';
 import {
   advanceMover, startGlide, moverXY, speedOf, radiusOf, sharkHalfLen, isThreat, isFood, dirAt, wrap, angDiff, ringRadius,
@@ -202,7 +203,7 @@ export class Bot {
       if (!threat) continue;
       if (Math.abs(pr.rs[STEPS] - rr) > 0.6) continue;
       const dC = dirAt(storm, pr.finalRing, beatH);
-      const wRel = this.k * (dMe * CFG.playerSpeed - dC * speedOf(c)) / rr; // our angular speed relative to it
+      const wRel = this.k * (dMe * CFG.playerSpeed - dC * speedOf(c)) / meanR(storm, rr); // our angular speed relative to it
       if (Math.abs(wRel) < 1e-4) continue;
       const gap = wrap((pr.angs[STEPS] - ang) * Math.sign(wRel));
       const tc = gap / Math.abs(wRel);
@@ -218,9 +219,9 @@ export class Bot {
   interceptTime(storm, pr, pa, fr, fa, fv, beat) {
     const n = storm.n;
     const om = [];
-    for (let q = 0; q < n; q++) om.push((dirAt(storm, q, beat) * CFG.playerSpeed * this.k) / ringRadius(storm, q));
-    const wf = (dirAt(storm, fr, beat) * fv) / ringRadius(storm, fr);
-    const rf = ringRadius(storm, fr);
+    for (let q = 0; q < n; q++) om.push((dirAt(storm, q, beat) * CFG.playerSpeed * this.k) / meanR(storm, ringRadius(storm, q)));
+    const rf = meanR(storm, ringRadius(storm, fr));
+    const wf = (dirAt(storm, fr, beat) * fv) / rf;
     const relF = om[fr] - wf;
     let best = Infinity;
     for (let k = 0; k < n; k++) {
@@ -245,10 +246,10 @@ export class Bot {
   reachTime(storm, pr, pa, fr, fa, fv, beat) {
     if (fv > CFG.playerSpeed * this.k * 0.9) return this.interceptTime(storm, pr, pa, fr, fa, fv, beat);
     let best = Infinity;
-    const wf = (dirAt(storm, fr, beat) * fv) / ringRadius(storm, fr);
+    const wf = (dirAt(storm, fr, beat) * fv) / meanR(storm, ringRadius(storm, fr));
     for (let k = 0; k < storm.n; k++) {
       const changes = Math.abs(pr - k) + Math.abs(k - fr);
-      const wp = (dirAt(storm, k, beat) * CFG.playerSpeed * this.k) / ringRadius(storm, k);
+      const wp = (dirAt(storm, k, beat) * CFG.playerSpeed * this.k) / meanR(storm, ringRadius(storm, k));
       const rel = wp - wf;
       if (Math.abs(rel) < 1e-3) { if (k === fr && Math.abs(angDiff(pa, fa)) < 0.1) best = Math.min(best, changes); continue; }
       const gap = wrap((fa - pa) * Math.sign(rel));
@@ -258,6 +259,9 @@ export class Bot {
     return best;
   }
 }
+
+/** mean radius of a lane (perimeter / 2 pi): converts arc speeds to mean parameter rates on an ellipse */
+function meanR(storm, r) { return lanePerimeter(storm, r) / TAU; }
 
 /** Drive a sim with a bot for up to maxBeats, deciding exactly on the beat. */
 export function runBot(sim, bot, maxBeats, onBeat) {

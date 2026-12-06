@@ -20,7 +20,11 @@ served over HTTP; opening `index.html` as a `file://` URL won't load the ES modu
 Every storm is a whirlpool of cloud lanes. Each lane (stream) is its own band of streaky cloud
 flowing in its current's direction, and it carries you along with it. Direction is colour, everywhere:
 **warm amber / ochre lanes flow clockwise, cool slate / teal-grey lanes flow counter-clockwise**.
-Where opposite currents meet, their edges roll up into billows. Currents never reverse. Your lane glows
+Where opposite currents meet, their edges roll up into billows. Currents never reverse. Storms are
+**ellipses**, each with its own shape and orientation (from nearly round to about 0.6 as wide as long;
+the first storm is only mildly oval, and big storms are rounder because their eye must stay open).
+The lanes are concentric elliptical bands, every one exactly a lane-width from the next all the way
+round, and everything rides them at a constant speed, so the sharp ends are not faster. Your lane glows
 a little brighter. Changing lanes is your only
 control, and a change is only clean **on the beat**.
 
@@ -188,10 +192,17 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 - death and restart, and starvation
 - jump view, cancelling and launching. Every launch must land in another storm (straight line, or the
   fallback bend), and the tempo stays put.
-- the speed sliders: angular speed scales linearly, and there is no tunnelling at 4×
+- the speed sliders: speed scales linearly, and there is no tunnelling at 4×
+- elliptical storms: a spread of shapes, lanes exactly one lane-width apart along the shared normal,
+  constant linear speed round the ellipse, lane changes along the normal, a blowfish in the next lane
+  never touching you anywhere round the ellipse, launches along the ellipse tangent landing in the
+  elliptical outer lane, no overlapping storms, and the ellipse arc-length/perimeter/line-entry maths
+- straight flights: a test builds two near storms either side of a launch line and a far storm on it;
+  the shark threads the gap without bending and lands in the far storm
 - lowfish speed, collision radii that follow the drawn size, the outer-lane refuge
-- safe arrival: across 40 seeds and many launch angles, no death in the first 6 beats after landing with
-  no input; no creature is moved by an arrival; the approach curve ends in the outer lane along its flow
+- safe arrival: across 40 seeds and many launch angles, (almost) no death in the first 6 beats after
+  landing with no input; no creature is moved by an arrival; the arrival moves at most 3 units from the
+  true impact; the approach ends in the outer lane along its flow (or at most 110 degrees off it)
 - juvenile chases and predator evasion
 - input timing (`test/timing.test.js`): event timestamps map onto the audio clock (not handler time),
   latency and offset compensation, the Safari latency fallback, and the timing statistics and suggestion
@@ -214,7 +225,8 @@ src/render/models.js       shark and lowfish meshes and painted-hide materials
 assets/creatures/          hide textures (loaded in the background; flat fallback colour until then)
 src/render/fx.js           particles, shockwaves, screen shake
 src/sim/config.js          all gameplay tuning numbers
-src/sim/world.js           seeded, endless storm placement
+src/sim/world.js           seeded, endless storm placement and shapes
+src/sim/geom.js            elliptical storm geometry: lane positions, tangents, arc length, line entry
 src/sim/sim.js             the simulation
 src/sim/bot.js             autoplay bot (lookahead search)
 test/                      node --test suites

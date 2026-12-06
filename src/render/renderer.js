@@ -8,7 +8,8 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CFG } from '../sim/config.js';
-import { dirAt, wrap, angDiff, sharkRel, sharkLenRel, swellOf } from '../sim/sim.js';
+import { dirAt, wrap, angDiff, sharkRel, sharkLenRel, swellOf, ringRadius } from '../sim/sim.js';
+import { lanePos, laneNormal, lanePerimeter } from '../sim/geom.js';
 import { createClouds, MAXL, GRID } from './clouds.js';
 import { FX } from './fx.js';
 import { buildShark, buildBlowfish, loadCreatureTextures, ACCENT } from './models.js';
@@ -465,7 +466,8 @@ export class Renderer {
       L.seen = this.frameNo;
       const v = 0.8 * CFG.playerSpeed * (s.id === active.id ? sim.moveScale : sim.speedScale);
       for (let k = 0; k <= s.n; k++) {
-        const r = k < s.n ? CFG.ringR0 + k * CFG.ringSpacing : s.outerR + CFG.orbitGap;
+        // mean parameter rate of an elliptical lane (perimeter / 2 pi is its mean radius)
+        const r = lanePerimeter(s, ringRadius(s, k)) / TAU;
         L.w[k] = (dirs[Math.min(k, s.n - 1)] * v) / r;
         L.phase[k] = (L.phase[k] + L.w[k] * dtBeats) % TAU;
       }
@@ -506,7 +508,7 @@ export class Renderer {
     if (dx * dx + dy * dy > 1e-8) yaw = Math.atan2(dy, dx);
     else {
       const d = storm.state ? dirAt(storm, Math.min(c.ring, storm.n - 1), sim.beat) : 1;
-      yaw = c.angle + (d > 0 ? Math.PI / 2 : -Math.PI / 2);
+      yaw = normalYaw(storm, c.angle) + (d > 0 ? Math.PI / 2 : -Math.PI / 2);
     }
     entry.yaw = entry.yaw === null ? yaw : entry.yaw + angDiff(entry.yaw, yaw) * Math.min(1, dt * 10);
     m.root.position.set(c.x, 0.35, -c.y);
@@ -678,7 +680,7 @@ export class Renderer {
     const jv = sim.inJumpView;
     let heading = flight ? Math.atan2(p.hy, p.hx) : e.yaw;
     // [back, height, ahead, lean toward the eye 0..1, fov]
-    const R = storm.outerR;
+    const R = (storm.outerR + (storm.outerB || storm.outerR)) / 2; // mean size of an elliptical storm
     let want;
     if (jv) want = [8, 128, 46, 0, 54];
     else if (flight) want = [18, 10, 30, 0, 58];
@@ -748,14 +750,14 @@ export class Renderer {
       const ahead = tg.direct ? Math.min(24, tg.dist * 0.5) : 14;
       fx = p.x + tg.hx * ahead; fy = p.y + tg.hy * ahead;
       dist = 80 / Math.min(1, aspect * 1.2);
-      up = fixed ? Math.PI / 2 : Math.atan2(p.y - storm.cy, p.x - storm.cx);
+      up = fixed ? Math.PI / 2 : normalYaw(storm, p.angle);
     } else {
       const lead = fixed ? 0.15 : Math.max(0.15, 0.38 - 0.03 * (storm.n - 3));
       fx = storm.cx + (p.x - storm.cx) * lead;
       fy = storm.cy + (p.y - storm.cy) * lead;
-      up = fixed ? Math.PI / 2 : Math.atan2(p.y - storm.cy, p.x - storm.cx);
+      up = fixed ? Math.PI / 2 : normalYaw(storm, p.angle);
       // frame the whole storm (outer stream + a margin for creatures)
-      dist = this.fitDist(storm.cx, storm.cy, Math.max(4.6, storm.outerR + 1.0), fx, fy, up, 0.58);
+      dist = this.fitDist(storm, ringRadius(storm, storm.n - 1) + 1.0, fx, fy, up, 0.58);
     }
     if (!c.init) { c.fx = fx; c.fy = fy; c.dist = dist; c.yaw = up; c.init = true; }
     const flight = p.mode === 'flight';
@@ -777,14 +779,14 @@ export class Renderer {
     this.camera.far = c.dist * 6 + 200;
   }
 
-  /** smallest camera distance that keeps a circle inside the safe screen area */
-  fitDist(cx, cy, R, fx, fy, yaw, tilt) {
+  /** smallest camera distance that keeps a storm's lane curve (lane radius R) inside the safe screen area */
+  fitDist(storm, R, fx, fy, yaw, tilt) {
     const cam = this.fitCam || (this.fitCam = new THREE.PerspectiveCamera());
     cam.fov = this.camera.fov; cam.aspect = this.camera.aspect; cam.near = 0.5; cam.far = 3000;
     cam.updateProjectionMatrix();
     const ux = Math.cos(yaw), uy = Math.sin(yaw);
     const v = this._fitV || (this._fitV = new THREE.Vector3());
-    const N = 20;
+    const N = 32;
     let lo = 4, hi = 400;
     for (let it = 0; it < 16; it++) {
       const d = (lo + hi) / 2;
@@ -795,8 +797,8 @@ export class Renderer {
       cam.updateMatrixWorld();
       let ok = true;
       for (let i = 0; i < N && ok; i++) {
-        const a = (i / N) * Math.PI * 2;
-        v.set(cx + Math.cos(a) * R, 0.3, -(cy + Math.sin(a) * R)).project(cam);
+        const [x, y] = lanePos(storm, Math.max(4.6, R), (i / N) * Math.PI * 2);
+        v.set(x, 0.3, -y).project(cam);
         // leave room for the HUD at the top and buttons at the bottom
         if (Math.abs(v.x) > 0.94 || v.y > 0.78 || v.y < -0.9) ok = false;
       }
@@ -810,4 +812,10 @@ export class Renderer {
     const v = new THREE.Vector3(x, h, -y).project(this.camera);
     return [(v.x * 0.5 + 0.5) * window.innerWidth, (-v.y * 0.5 + 0.5) * window.innerHeight];
   }
+}
+
+/** world yaw of a storm's outward normal at parameter t (the top camera's "up": outward is up the screen) */
+function normalYaw(storm, t) {
+  const [nx, ny] = laneNormal(storm, t);
+  return Math.atan2(ny, nx);
 }

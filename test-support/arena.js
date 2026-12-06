@@ -2,13 +2,17 @@ import { Sim, makeShark, makeFish, moverXY } from '../src/sim/sim.js';
 import { CFG } from '../src/sim/config.js';
 import { ringRadiusN } from '../src/sim/world.js';
 import { mulberry32 } from '../src/sim/rng.js';
+import { stormShape } from '../src/sim/geom.js';
 
 /** Build a hand-made storm far from the origin and drop the player into it. */
-export function arena({ seed = 1, n = 5, dirs, creatures = [], ring = 0, angle = 0, offbeatMode } = {}) {
+/** shape: optional {q, rot} for an elliptical storm (outer-lane axis ratio and orientation) */
+export function arena({ seed = 1, n = 5, dirs, creatures = [], ring = 0, angle = 0, offbeatMode, shape } = {}) {
   const sim = new Sim({ seed, offbeatMode });
   const i = 50, j = 50;
-  const outerR = ringRadiusN(n - 1);
+  const sh = shape ? stormShape(n, shape.q, shape.rot || 0) : null;
+  const outerR = sh ? sh.outerA : ringRadiusN(n - 1);
   const storm = {
+    ...(sh ? { ea: sh.ea, eb: sh.eb, rot: sh.rot, outerB: sh.outerB } : {}),
     id: i + ',' + j, i, j, cx: i * CFG.cell, cy: j * CFG.cell, n, outerR,
     radii: Array.from({ length: n }, (_, k) => ringRadiusN(k)),
     first: false, dist: 3, hue: 0, spin: 1, seedLocal: 1, state: null,

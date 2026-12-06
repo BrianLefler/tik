@@ -6,6 +6,7 @@ import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
 import { arena, mulberry32 } from '../test-support/arena.js';
 import { ringRadiusN } from '../src/sim/world.js';
+import { laneTan, lanePos, locate, jac, lanePerimeter, arcDist, laneNormal, stormShape } from '../src/sim/geom.js';
 
 const types = (sim) => sim.drainEvents().map((e) => e.type);
 
@@ -516,7 +517,8 @@ test('safe arrival: (almost) no death in the first beats after landing, and noth
       // most 110 degrees off it rather than hooking round), close to the true impact
       assert.equal(p.ring, tgt.n - 1);
       const d = dirAt(tgt, tgt.n - 1);
-      const tx = -Math.sin(p.angle) * d, ty = Math.cos(p.angle) * d;
+      const [tx0, ty0] = laneTan(tgt, p.angle);
+      const tx = tx0 * d, ty = ty0 * d;
       assert.ok(p.hx * tx + p.hy * ty > Math.cos((110.5 * Math.PI) / 180), 'the curve ends along the lane flow, or close');
       assert.ok(ap.shift <= CFG.arrivalMaxShift + 1e-9, 'the arrival point moves only a little');
       arrivals++;
@@ -617,4 +619,116 @@ test('a launch flies a true straight line: it threads the gap between two near s
   assert.equal(sim.activeId, D.id, 'landed in the far storm');
   assert.ok(approachX > D.cx - D.outerR - CFG.approachMax - 1.5, 'the approach adjustment starts late');
   void B; void C;
+});
+
+test('elliptical storms: shapes vary, lanes are concentric bands one lane-width apart, nothing overlaps', () => {
+  const w = new World(5);
+  const ratios = [];
+  for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) {
+    const s = w.cell(i, j);
+    if (!s) continue;
+    const q = s.outerB / s.outerR;
+    ratios.push(q);
+    assert.ok(q > 0.5 && q <= 1 + 1e-9, `axis ratio ${q}`);
+    assert.ok(s.eb >= 1.5 - 1e-9, 'the eye stays open');
+    assert.ok(s.outerR + CFG.orbitGap + 2.5 <= CFG.cell / 2 + 1e-9, 'fits its cell');
+    if (s.first) assert.ok(q > 0.8, 'the first storm is only mildly elliptical');
+    // every lane is exactly one lane-width outside the previous one, all the way round
+    for (let k = 1; k < s.n; k++) {
+      for (let t = 0; t < 6.28; t += 0.37) {
+        const [x0, y0] = lanePos(s, ringRadiusN(k - 1), t), [x1, y1] = lanePos(s, ringRadiusN(k), t);
+        assert.ok(Math.abs(Math.hypot(x1 - x0, y1 - y0) - CFG.ringSpacing) < 1e-9);
+        const [nx, ny] = laneNormal(s, t);
+        assert.ok(Math.abs((x1 - x0) * nx + (y1 - y0) * ny - CFG.ringSpacing) < 1e-9, 'along the shared normal');
+        const L = locate(s, x1, y1);
+        assert.ok(Math.abs(L.r - ringRadiusN(k)) < 1e-6 && Math.abs(angDiff(L.t, t)) < 1e-6, 'locate inverts lanePos');
+      }
+    }
+  }
+  ratios.sort((a, b) => a - b);
+  assert.ok(ratios[0] < 0.7 && ratios[ratios.length - 1] > 0.9, `a spread of shapes ${ratios[0]}..${ratios[ratios.length - 1]}`);
+  // no two storms (with their launch orbits) overlap: spaced by the major axis
+  const all = [];
+  for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) { const s = w.cell(i, j); if (s) all.push(s); }
+  for (const a of all) for (const b of all) {
+    if (a === b) continue;
+    assert.ok(Math.hypot(a.cx - b.cx, a.cy - b.cy) > a.outerR + b.outerR + 2 * CFG.orbitGap);
+  }
+});
+
+test('elliptical storms: creatures move at constant linear speed; lane changes follow the normal', () => {
+  const { sim, storm } = arena({ n: 5, ring: 4, angle: 0.3, dirs: [1, -1, 1, -1, 1], shape: { q: 0.6, rot: 0.7 } });
+  assert.ok(storm.outerB / storm.outerR < 0.75, `clearly elliptical (${storm.outerB / storm.outerR})`);
+  const p = sim.player;
+  sim.hunger = 0.9;
+  let [x, y] = [p.x, p.y];
+  const ds = [];
+  for (let i = 0; i < 80; i++) {
+    sim.step(0.05);
+    ds.push(Math.hypot(p.x - x, p.y - y) / 0.05);
+    [x, y] = [p.x, p.y];
+  }
+  const v0 = ds[0];
+  for (const v of ds) assert.ok(Math.abs(v - v0) < v0 * 0.005, `speed ${v} vs ${v0} (sharp and flat parts alike)`);
+  // a lane change moves along the normal through your position (no sideways jump)
+  sim.step(Math.ceil(sim.beat) - sim.beat);
+  const t0 = p.angle;
+  sim.input(-1, sim.beat);
+  sim.step(0.05);
+  assert.ok(p.glide, 'gliding');
+  const L = locate(storm, p.x, p.y);
+  assert.ok(L.r < ringRadiusN(4) && L.r > ringRadiusN(3) - 1e-6, 'between the lanes');
+  assert.ok(arcDist(storm, L.r, t0, L.t) < 0.2, 'still beside where it started: the move is along the normal');
+});
+
+test('elliptical storms: a blowfish in the next lane never touches you, anywhere round the ellipse', () => {
+  for (const q of [0.55, 0.7, 0.85]) {
+    for (const dirs of [[1, 1, 1, 1], [1, -1, 1, -1]]) {
+      const f = makeFish(2, 0, 'armed');
+      const { sim, storm } = arena({ n: 4, ring: 1, angle: 2, dirs, creatures: [f], shape: { q, rot: 1.1 } });
+      sim.hunger = 0.9;
+      let minD = Infinity;
+      for (let b = 0; b < 60; b += 0.05) {
+        sim.step(0.05);
+        assert.ok(!sim.drainEvents().some((e) => e.type === 'death'), `q ${q}: no death from the next lane`);
+        minD = Math.min(minD, Math.hypot(sim.player.x - f.x, sim.player.y - f.y));
+      }
+      assert.ok(minD >= CFG.ringSpacing - 1e-6, `true distance across lanes stays a lane width (${minD})`);
+      void storm;
+    }
+  }
+});
+
+test('elliptical storms: the launch leaves along the orbit tangent and lands in the outer lane', () => {
+  for (const [q, rot] of [[0.55, 0], [0.7, 1.2], [0.9, 2.5]]) {
+    const { sim, storm } = arena({ n: 4, ring: 3, angle: 1, dirs: [1, 1, 1, 1], shape: { q, rot } });
+    sim.hunger = 0.9;
+    const p = sim.player;
+    p.ring = storm.n; p.r = ringRadius(storm, storm.n); p.mode = 'jump'; [p.x, p.y] = moverXY(p, storm);
+    const [tx, ty] = laneTan(storm, p.angle);
+    const tgt = sim.jumpTarget();
+    assert.ok(Math.abs(tgt.hx - tx) < 1e-9 && Math.abs(tgt.hy - ty) < 1e-9, 'leaves along the ellipse tangent');
+    sim.launch();
+    let b = 0;
+    while (p.mode === 'flight' && b < 80) { sim.step(0.1); b += 0.1; }
+    assert.equal(p.mode, 'stream');
+    const s = sim.activeStorm;
+    assert.notEqual(s.id, storm.id);
+    assert.equal(p.ring, s.n - 1);
+    const L = locate(s, p.x, p.y);
+    assert.ok(Math.abs(L.r - ringRadiusN(s.n - 1)) < 1e-6, 'on the elliptical outer lane');
+  }
+});
+
+test('ellipse geometry: arc length, perimeter, line entry', () => {
+  const s = { cx: 3, cy: -2, ...stormShape(6, 0.6, 0.4) };
+  for (const r of [3, 5.5, 9.25]) {
+    let L = 0, [x, y] = lanePos(s, r, 0);
+    for (let i = 1; i <= 4000; i++) { const [a, b] = lanePos(s, r, (i / 4000) * Math.PI * 2); L += Math.hypot(a - x, b - y); x = a; y = b; }
+    assert.ok(Math.abs(L - lanePerimeter(s, r)) < 1e-3 * L, `perimeter ${L} vs ${lanePerimeter(s, r)}`);
+    const t = 1.1, h = 1e-6;
+    const [x0, y0] = lanePos(s, r, t), [x1, y1] = lanePos(s, r, t + h);
+    assert.ok(Math.abs(Math.hypot(x1 - x0, y1 - y0) / h - jac(s, r, t)) < 1e-4);
+    assert.ok(arcDist(s, r, 0.5, 0.6) > 0);
+  }
 });

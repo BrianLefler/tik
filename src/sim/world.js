@@ -2,6 +2,7 @@
 // jittered grid cell. Pure: no three.js, DOM or audio.
 import { CFG } from './config.js';
 import { mulberry32, hash, irange } from './rng.js';
+import { stormShape } from './geom.js';
 
 export function ringRadiusN(ring) {
   return CFG.ringR0 + ring * CFG.ringSpacing;
@@ -32,7 +33,12 @@ export class World {
     if (first) n = 3;
     else if (rng() < 0.08) n = 2;
     else n = Math.max(2, Math.min(10, Math.round(3 + dist * 1.1 + (rng() * 2.4 - 0.8))));
-    const outerR = ringRadiusN(n - 1);
+    // shape: an ellipse with its own eccentricity (outer-lane axis ratio ~1 down to ~0.55)
+    // and orientation; the first storm only mildly elliptical
+    const rs = mulberry32(hash(this.seed, i, j, 23));
+    const q = first ? 0.86 + 0.06 * rs() : 1 - 0.45 * rs();
+    const shape = stormShape(n, q, rs() * Math.PI);
+    const outerR = shape.outerA; // the outer lane's semi-major axis: the storm's reach
     const half = CFG.cell / 2;
     const maxJ = Math.max(0, half - outerR - CFG.orbitGap - 2.5);
     const cx = first ? 0 : i * CFG.cell + (rng() * 2 - 1) * maxJ;
@@ -42,6 +48,7 @@ export class World {
     return {
       id: i + ',' + j,
       i, j, cx, cy, n, radii, outerR,
+      ea: shape.ea, eb: shape.eb, rot: shape.rot, outerB: shape.outerB, // ring 0 ellipse and orientation
       first,
       dist,
       hue: rng(),            // visual flavour for the renderer

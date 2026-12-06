@@ -3,15 +3,14 @@
 import { CFG } from './config.js';
 import { World, ringRadiusN } from './world.js';
 import { mulberry32, hash, range, irange } from './rng.js';
+import { TAU, wrap, angDiff, lanePos, laneTan, jac, arcDist, lanePerimeter, locate, lineEnter } from './geom.js';
 
-export const TAU = Math.PI * 2;
+export { TAU, wrap, angDiff };
 export const smooth = (t) => t * t * (3 - 2 * t);
-export function wrap(a) { a %= TAU; return a < 0 ? a + TAU : a; }
-/** signed shortest angle from a to b in (-PI, PI] */
-export function angDiff(a, b) { let d = wrap(b - a); if (d > Math.PI) d -= TAU; return d; }
 
+/** lane radius of a ring (ring n = the launch orbit, one gap outside the outer lane) */
 export function ringRadius(storm, ring) {
-  if (ring >= storm.n) return storm.outerR + CFG.orbitGap;
+  if (ring >= storm.n) return ringRadiusN(storm.n - 1) + CFG.orbitGap;
   return ringRadiusN(ring);
 }
 
@@ -28,7 +27,7 @@ export function advanceMover(m, storm, speed, dt, beat) {
     const s = smooth(g.t);
     m.r = g.fromR + (g.toR - g.fromR) * s;
     const d = dirAt(storm, g.fromRing, beat) * (1 - s) + dirAt(storm, g.toRing, beat) * s;
-    m.angle += (d * speed / m.r) * dt;
+    m.angle += angStep(storm, m.r, m.angle, d * speed * dt);
     if (g.t >= 1) {
       m.ring = g.toRing; m.r = g.toR; m.glide = null;
       return true;
@@ -36,8 +35,20 @@ export function advanceMover(m, storm, speed, dt, beat) {
     return false;
   }
   m.r = ringRadius(storm, m.ring);
-  m.angle += (dirAt(storm, m.ring, beat) * speed / m.r) * dt;
+  m.angle += angStep(storm, m.r, m.angle, dirAt(storm, m.ring, beat) * speed * dt);
   return false;
+}
+
+/** arc length ahead from parameter `from` to `to` travelling in direction dir (0..perimeter) */
+export function arcAhead(storm, r, from, to, dir) {
+  const g = wrap((to - from) * dir);
+  return g * jac(storm, r, from + (dir * g) / 2);
+}
+
+/** parameter change that moves `ds` units of arc along lane radius r from t (midpoint rule) */
+export function angStep(storm, r, t, ds) {
+  const g0 = ds / jac(storm, r, t);
+  return ds / jac(storm, r, t + g0 / 2);
 }
 
 export function startGlide(m, storm, toRing, dur = CFG.glideBeats) {
@@ -52,14 +63,18 @@ export function startGlide(m, storm, toRing, dur = CFG.glideBeats) {
  */
 export function lineHit(s, x, y, hx, hy, lane = false) {
   const Rl = ringRadius(s, s.n - 1);
-  const R = Rl + CFG.ringSpacing / 2 + CFG.aimTolerance;
-  const ox = s.cx - x, oy = s.cy - y;
-  const t = ox * hx + oy * hy;
-  const d2 = ox * ox + oy * oy - t * t;
-  if (d2 > R * R || t <= 0) return null;
-  const Rx = lane ? Rl : R;
-  const th = d2 <= Rx * Rx ? t - Math.sqrt(Rx * Rx - d2) : t;
-  return { t: th, angle: Math.atan2(y + hy * th - s.cy, x + hx * th - s.cx) };
+  const band = lineEnter(s, x, y, hx, hy, Rl + CFG.ringSpacing / 2 + CFG.aimTolerance);
+  if (!band) return null;
+  if (!lane) return { t: band.d, angle: band.t };
+  const c = lineEnter(s, x, y, hx, hy, Rl);
+  if (c) return { t: c.d, angle: c.t };
+  // grazes the band only: its closest approach to the lane
+  let best = band.d, bestR = Infinity;
+  for (let d = band.d; d < band.d + 2 * (s.outerR + 2); d += 0.25) {
+    const r = locate(s, x + hx * d, y + hy * d).r;
+    if (r < bestR) { bestR = r; best = d; } else if (r > bestR + 0.5) break;
+  }
+  return { t: best, angle: locate(s, x + hx * best, y + hy * best).t };
 }
 
 /** cubic Hermite point and tangent: c = {x0, y0, t0x, t0y, x1, y1, t1x, t1y} */
@@ -78,11 +93,12 @@ export function hermite(c, u) {
 /** unit heading of a ring-bound mover: along its lane's flow (blended while gliding) */
 export function headingOf(m, storm) {
   const d = m.glide ? (dirAt(storm, m.glide.toRing) || 1) : dirAt(storm, Math.min(m.ring, storm.n - 1));
-  return [-Math.sin(m.angle) * d, Math.cos(m.angle) * d];
+  const [tx, ty] = laneTan(storm, m.angle);
+  return [tx * d, ty * d];
 }
 
 export function moverXY(m, storm) {
-  return [storm.cx + m.r * Math.cos(m.angle), storm.cy + m.r * Math.sin(m.angle)];
+  return lanePos(storm, m.r, m.angle);
 }
 
 export function speedOf(c) {
@@ -244,7 +260,7 @@ export class Sim {
     // always exists, and the gates live in the inner lanes.
     const safe = n - 1;
     const creatures = [];
-    const free = (ring, a, gap = 1.7) => !creatures.some((c) => c.ring === ring && Math.abs(angDiff(c.angle, a)) * ringRadiusN(ring) < gap);
+    const free = (ring, a, gap = 1.7) => !creatures.some((c) => c.ring === ring && arcDist(storm, ringRadiusN(ring), c.angle, a) < gap);
     const add = (ring, a, state = 'rest') => {
       a = wrap(a);
       if (state === 'armed' && ring === safe) state = 'rest';
@@ -257,7 +273,7 @@ export class Sim {
     const scatter = (ring, state, avoid) => {
       for (let tries = 0; tries < 30; tries++) {
         const a = rng() * TAU;
-        if (avoid !== undefined && Math.abs(angDiff(a, avoid)) * ringRadiusN(ring) < 5) continue;
+        if (avoid !== undefined && arcDist(storm, ringRadiusN(ring), a, avoid) < 5) continue;
         if (free(ring, a, 2.4)) return add(ring, a, state);
       }
       return null;
@@ -288,13 +304,13 @@ export class Sim {
         }
         const rg = ringRadiusN(gapRing);
         const sgn = streams[gapRing].dir;
-        add(gapRing, theta + sgn * 1.9 / rg);     // in the gap, just past the wall
+        add(gapRing, theta + angStep(storm, rg, theta, sgn * 1.9)); // in the gap, just past the wall
         const behind = Math.min(n - 1, Math.max(0, gapRing + (rng() < 0.5 ? 1 : -1)));
-        if (behind !== gapRing) add(behind, theta + streams[behind].dir * 2.6 / ringRadiusN(behind));
+        if (behind !== gapRing) add(behind, theta + angStep(storm, ringRadiusN(behind), theta, streams[behind].dir * 2.6));
       }
-      // scatter scaled by lane circumference
+      // scatter scaled by lane perimeter
       for (let k = 0; k < n; k++) {
-        const circ = TAU * ringRadiusN(k);
+        const circ = lanePerimeter(storm, ringRadiusN(k));
         const food = Math.round((circ / 15) * (0.7 + rng() * 0.6));
         for (let i = 0; i < food; i++) scatter(k, 'rest');
         if (k === safe) continue;
@@ -455,8 +471,9 @@ export class Sim {
     const p = this.player;
     const origin = this.activeStorm;
     const d = dirAt(origin, origin.n - 1, this.beat);
-    // tangent in direction of travel
-    const hx = -Math.sin(p.angle) * d, hy = Math.cos(p.angle) * d;
+    // the launch orbit's tangent in the direction of travel
+    const [tx, ty] = laneTan(origin, p.angle);
+    const hx = tx * d, hy = ty * d;
     // A launch flies a TRUE straight line. It is captured only by a storm the line
     // actually crosses (its outer lane, plus a small tolerance): passing near a
     // storm does nothing, so you can thread the gap between near storms.
@@ -524,9 +541,9 @@ export class Sim {
     const ox = s.cx - p.x, oy = s.cy - p.y;
     const t = ox * p.hx + oy * p.hy;
     const perp = Math.abs(ox * p.hy - oy * p.hx);
-    const R = ringRadius(s, s.n - 1);
+    const R = s.outerR; // the outer lane's semi-major axis
     if (t - Math.sqrt(Math.max(0, R * R - Math.min(perp, R) ** 2)) <= Math.max(10, 2.2 * Math.max(0, perp - R) + 6) || t < 0) {
-      const ca = Math.atan2(p.y + p.hy * Math.max(0, t) - s.cy, p.x + p.hx * Math.max(0, t) - s.cx);
+      const ca = locate(s, p.x + p.hx * Math.max(0, t), p.y + p.hy * Math.max(0, t)).t;
       this.beginApproach(f, s, ca, true);
     }
   }
@@ -536,7 +553,7 @@ export class Sim {
     const hit = lineHit(s, x, y, hx, hy, true);
     if (hit) return hit.angle;
     const t = Math.max(0, (s.cx - x) * hx + (s.cy - y) * hy);
-    return Math.atan2(y + hy * t - s.cy, x + hx * t - s.cx);
+    return locate(s, x + hx * t, y + hy * t).t;
   }
 
   /**
@@ -547,15 +564,18 @@ export class Sim {
     const p = this.player;
     const fs = this.flightSpeed(f);
     const R = ringRadius(s, s.n - 1);
-    const near = Math.max(0, Math.hypot(s.cx - p.x, s.cy - p.y) - R);
-    const plan = this.safeArrival(s, impact, this.beat + near / fs, Math.min(CFG.arrivalMaxShift, R * CFG.arrivalMaxAngle));
+    const [ix, iy] = lanePos(s, R, impact);
+    const near = Math.hypot(ix - p.x, iy - p.y);
+    const cap = Math.min(CFG.arrivalMaxShift, (lanePerimeter(s, R) / TAU) * CFG.arrivalMaxAngle);
+    const plan = this.safeArrival(s, impact, this.beat + near / fs, cap);
     f.plan = plan;
     const d = dirAt(s, s.n - 1, this.beat);
-    const ex = s.cx + R * Math.cos(plan.angle), ey = s.cy + R * Math.sin(plan.angle);
+    const [ex, ey] = lanePos(s, R, plan.angle);
     const L = Math.hypot(ex - p.x, ey - p.y);
     // end along the lane's flow, but never a hook: a contra-flow arrival lands angled
     // (at most 110 degrees from its heading) and the current straightens it out
-    let tx = -Math.sin(plan.angle) * d, ty = Math.cos(plan.angle) * d;
+    const [lx0, ly0] = laneTan(s, plan.angle);
+    let tx = lx0 * d, ty = ly0 * d;
     const turn = Math.acos(Math.max(-1, Math.min(1, tx * p.hx + ty * p.hy)));
     const maxTurn = (110 * Math.PI) / 180;
     if (turn > maxTurn) {
@@ -586,8 +606,17 @@ export class Sim {
     const R = ringRadius(s, out);
     const ss = this.speedScale;
     const dOut = s.state.streams[out].dir;
-    const wP = (dOut * CFG.playerSpeed * ss) / R;
-    const H = CFG.arrivalSafeBeats, DT = 0.1;
+    const H = CFG.arrivalSafeBeats, DT = 0.1, NT = Math.round(H / DT);
+    // trajectory of a mover in lane `ring` from parameter a, by arc length (true positions)
+    const track = (ring, a, sp, t0 = 0, out2 = null) => {
+      const xs = out2 || new Float64Array(2 * (NT + 1)).fill(NaN);
+      const r = ringRadiusN(ring), ds = s.state.streams[ring].dir * sp * DT;
+      for (let i = 0; i <= NT; i++) {
+        if (i * DT >= t0 - 1e-9) { const [x, y] = lanePos(s, r, a); xs[2 * i] = x; xs[2 * i + 1] = y; }
+        a += angStep(s, r, a, ds);
+      }
+      return xs;
+    };
     const hostiles = [];
     for (const c of s.state.creatures) {
       if (!c.alive) continue;
@@ -595,67 +624,76 @@ export class Sim {
         const wakeB = c.warned || !(c.wakeSec < Infinity) ? c.wakeAt : this.beat + ((c.wakeSec - this.runSecs) * this.bpm) / 60;
         const armAt = c.state === 'armed' ? 0 : wakeB < Infinity ? Math.max(0, Math.ceil(wakeB - 1e-9) - beatArr) : Infinity;
         if (armAt > H) continue;
-        hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * CFG.fishSpeed * ss) / ringRadiusN(c.ring), from: armAt, rad: CFG.fishArmedRadius, pred: false });
+        if (c.ring < out - 1) continue;
+        hostiles.push({ ring: c.ring, xs: track(c.ring, c.angle, CFG.fishSpeed * ss), from: armAt, rad: CFG.fishArmedRadius });
       } else if (c.role === 'pred') {
-        hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * c.speed * ss) / ringRadiusN(c.ring), from: 0, rad: radiusOf(c) + sharkHalfLen(c), pred: true, sp: c.speed * ss });
+        const h = { ring: c.ring, xs: track(c.ring, c.angle, c.speed * ss), from: 0, rad: radiusOf(c) + sharkHalfLen(c), paths: [] };
+        // a predator chases you: besides holding its lane it may work outwards, one
+        // telegraphed lane change at a time (along the normal), possibly late
+        if (c.ring < out) for (const delay of [0, 1, 2, 3]) {
+          let ring = c.ring, a = c.angle, t = 0, next = delay + 0.5;
+          while (ring < out && t < H) {
+            a += angStep(s, ringRadiusN(ring), a, s.state.streams[ring].dir * c.speed * ss * DT);
+            t += DT;
+            if (t >= next - 1e-9) { ring++; next += 3.5; }
+          }
+          if (ring === out && t <= H) {
+            const xs = new Float64Array(2 * (NT + 1)).fill(NaN);
+            // replay from t: positions in the outer lane only
+            let aa = a;
+            for (let i = Math.round(t / DT); i <= NT; i++) {
+              const [x, y] = lanePos(s, R, aa); xs[2 * i] = x; xs[2 * i + 1] = y;
+              aa += angStep(s, R, aa, dOut * c.speed * ss * DT);
+            }
+            h.paths.push(xs);
+          }
+        }
+        hostiles.push(h);
       }
     }
     const margin = CFG.arrivalMargin;
-    const Rin = n > 1 ? ringRadiusN(out - 1) : 0;
-    // a predator chases you: besides holding its lane it may work outwards, one
-    // telegraphed lane change at a time, following each lane's flow, possibly late
-    const predPaths = (h) => {
-      const paths = [];
-      for (const delay of [0, 1, 2, 3]) {
-        let ring = h.ring, a = h.a, t = 0;
-        const pts = []; // outer-lane stretches: {from, a0}
-        let next = delay + 0.5;
-        while (t <= H && ring < out) {
-          const tEnd = Math.min(next, H + DT);
-          a += ((s.state.streams[ring].dir * h.sp) / ringRadiusN(ring)) * (tEnd - t);
-          t = tEnd;
-          if (t >= next) { ring++; next += 3.5; }
-        }
-        if (ring === out && t <= H) pts.push({ from: t, a0: a });
-        if (pts.length) paths.push(pts[0]);
-      }
-      return paths;
-    };
-    for (const h of hostiles) if (h.pred && h.ring < out) h.paths = predPaths(h);
+    const innerReach = (rr) => Math.hypot(rr + 0.6, CFG.ringSpacing);
+    const pTrack = new Float64Array(2 * (NT + 1));
     const score = (theta) => {
+      track(out, theta, CFG.playerSpeed * ss, 0, pTrack);
       let first = Infinity, inner = false;
       for (const h of hostiles) {
         const rr = CFG.playerRadius + h.rad + margin;
-        for (let t = 0; t <= H + 1e-9; t += DT) {
-          const pa = theta + wP * t;
-          if (t >= h.from) {
-            const ha = h.a + h.w * t;
-            if (h.ring === out) {
-              if (Math.abs(angDiff(pa, ha)) * R < rr) { first = Math.min(first, t); break; }
-            } else if (h.ring === out - 1 && t <= 3 && Math.abs(angDiff(pa, ha)) * Rin < rr + 0.6) inner = true;
-          }
+        for (let i = 0; i <= NT; i++) {
+          const t = i * DT;
+          const px = pTrack[2 * i], py = pTrack[2 * i + 1];
           let hit = false;
-          if (h.paths) for (const q of h.paths) {
-            if (t < q.from) continue;
-            const ra = q.a0 + ((dOut * h.sp) / R) * (t - q.from);
-            if (Math.abs(angDiff(pa, ra)) * R < rr) { hit = true; break; }
+          if (t >= h.from) {
+            const d = Math.hypot(px - h.xs[2 * i], py - h.xs[2 * i + 1]);
+            if (h.ring === out) hit = d < rr;
+            else if (h.ring === out - 1 && t <= 3 && d < innerReach(rr)) inner = true;
+          }
+          if (!hit) for (const q of h.paths || []) {
+            if (Number.isNaN(q[2 * i])) continue;
+            if (Math.hypot(px - q[2 * i], py - q[2 * i + 1]) < rr) { hit = true; break; }
           }
           if (hit) { first = Math.min(first, t); break; }
         }
       }
       return { first, inner };
     };
-    const step = 0.25 / R; // a quarter unit of arc
-    const maxK = Math.min(Math.ceil(Math.PI / step), Math.floor(maxShift / (step * R) + 1e-9));
+    // candidate spots every quarter unit of arc along the outer lane, nearest the impact first
+    const STEP = 0.25;
+    const maxK = Math.min(Math.floor(maxShift / STEP + 1e-9), Math.ceil(lanePerimeter(s, R) / 2 / STEP));
+    const fw = [impact], bw = [impact];
+    for (let k = 1; k <= maxK; k++) {
+      fw.push(fw[k - 1] + angStep(s, R, fw[k - 1], STEP));
+      bw.push(bw[k - 1] + angStep(s, R, bw[k - 1], -STEP));
+    }
     let best = null;
     for (let k = 0; k <= maxK; k++) {
-      for (const sg of k ? [1, -1] : [1]) {
-        const theta = wrap(impact + sg * k * step);
+      for (const theta0 of k ? [fw[k], bw[k]] : [impact]) {
+        const theta = wrap(theta0);
         const r = score(theta);
         const rank = r.first === Infinity ? (r.inner ? 1 : 2) : 0;
-        if (rank === 2) return { angle: theta, safe: true, offset: k * step * R };
-        const val = rank * 1000 + Math.min(r.first, H) - k * step * R * 0.01;
-        if (!best || val > best.val) best = { angle: theta, safe: rank >= 1, offset: k * step * R, val };
+        if (rank === 2) return { angle: theta, safe: true, offset: k * STEP };
+        const val = rank * 1000 + Math.min(r.first, H) - k * STEP * 0.01;
+        if (!best || val > best.val) best = { angle: theta, safe: rank >= 1, offset: k * STEP, val };
       }
     }
     return { angle: best.angle, safe: best.safe, offset: best.offset };
@@ -714,7 +752,7 @@ export class Sim {
         const lean = Math.sin(Math.PI * k) * 0.42 * f.dir;
         const thrash = Math.sin(f.t * 40) * 0.12 * Math.sin(Math.PI * k);
         p.r = f.fromR + (baseR - f.fromR) * smooth(Math.min(1, k * 3)) + lean + thrash;
-        p.angle += (dirAt(storm, f.ring, this.beat) * 0.35 * CFG.playerSpeed * ms / p.r) * dt;
+        p.angle += angStep(storm, p.r, p.angle, dirAt(storm, f.ring, this.beat) * 0.35 * CFG.playerSpeed * ms * dt);
         [p.x, p.y] = moverXY(p, storm);
         if (f.t >= 1) {
           p.ring = f.ring; p.r = baseR; p.flounder = null; p.mode = f.returnMode;
@@ -924,12 +962,12 @@ export class Sim {
       let food = Infinity;
       for (const f of cs) {
         if (f.kind !== 'fish' || f.state !== 'rest' || !f.alive || f.ring !== t) continue;
-        const ahead = wrap((f.angle - s.angle) * dT) * rT; // arc ahead of us
+        const ahead = arcAhead(storm, rT, s.angle, f.angle, dT); // arc ahead of us
         food = Math.min(food, ahead);
       }
       if (food < Infinity) score += Math.max(0, 1 - food / 14) * 1.0;
       if (playerHere) {
-        const sep = Math.abs(angDiff(s.angle, p.angle)) * Math.max(p.r, s.r);
+        const sep = arcDist(storm, Math.max(p.r, s.r), s.angle, p.angle);
         if (s.role === 'pred') {
           score += -Math.abs(t - pRing) * 0.9 + (sep < 10 ? 0.5 : 0) * (t === pRing ? 1 : 0);
         } else if (sep < 7) {
@@ -939,7 +977,7 @@ export class Sim {
       // blowfish avoidance (imperfect)
       for (const f of cs) {
         if (f.kind !== 'fish' || f.state !== 'armed' || !f.alive || f.ring !== t) continue;
-        const ahead = wrap((f.angle - s.angle) * dT) * rT; // rivals are always faster than fish
+        const ahead = arcAhead(storm, rT, s.angle, f.angle, dT); // rivals are always faster than fish
         if (ahead < 3.5 && rng() < 0.75) score -= 3;
       }
       score += rng() * 0.3;
