@@ -40,6 +40,10 @@ control, and a change only works **on the beat**.
 - **Green** glow is food: sleeping blowfish, and rival sharks smaller than you. **Red** is lethal:
   armed blowfish, and rival sharks bigger than you. Sleeping blowfish wake and arm themselves if you
   wait too long. Their glow turns from green to amber to red as a warning.
+- The creatures wear painted hides (`assets/creatures/`, provenance in `prompts.json`), and the
+  gameplay colour lives in them: food glows green along its seams, armed blowfish crack open into
+  ember-red fissures that pulse on the beat, and your shark carries cyan-white markings. Rivals share
+  your hide with green or red markings; size tells juvenile from predator.
 - Fill the **satiety** meter to win. It drains slowly, and if it empties you starve.
 - Dying sends you back to the first storm with the same map.
 - **Leaping:** from the outermost stream, move outward on the beat to enter jump view: you circle the
@@ -105,7 +109,8 @@ src/audio.js               procedural music and sound effects (WebAudio)
 src/hud.js                 DOM HUD, popups, tutorial hints, overlays
 src/render/renderer.js     scene, camera, post-processing (bloom, grade, vignette)
 src/render/clouds.js       gas-giant cloud shader with the storm lanes, plus sky dome (reduced resolution)
-src/render/models.js       procedural shark and blowfish models
+src/render/models.js       shark and blowfish meshes and painted-hide materials
+assets/creatures/          hide textures (loaded in the background; flat fallback colour until then)
 src/render/fx.js           particles, shockwaves, screen shake
 src/sim/config.js          all gameplay tuning numbers
 src/sim/world.js           seeded, endless storm placement

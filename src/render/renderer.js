@@ -11,7 +11,7 @@ import { CFG } from '../sim/config.js';
 import { dirAt, wrap, angDiff } from '../sim/sim.js';
 import { createClouds, MAXL, GRID } from './clouds.js';
 import { FX } from './fx.js';
-import { buildShark, buildBlowfish, ACCENT } from './models.js';
+import { buildShark, buildBlowfish, loadCreatureTextures, ACCENT } from './models.js';
 
 const TAU = Math.PI * 2;
 const tmpC = new THREE.Color();
@@ -71,9 +71,10 @@ export class Renderer {
     // lights + environment for metallic hulls
     const pmrem = new THREE.PMREMGenerator(r);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.55;
-    this.scene.add(new THREE.HemisphereLight(0xffe2c4, 0x2a1810, 1.1));
-    const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
+    this.scene.environmentIntensity = 0.3;
+    // lit like the deck: warm key, sky/ground ambient tinted from the cloud colours
+    this.scene.add(new THREE.HemisphereLight(0xf6dcc0, 0x6a3a26, 0.85));
+    const sun = new THREE.DirectionalLight(0xffe4c4, 1.5);
     sun.position.set(-30, 60, 20);
     this.scene.add(sun);
 
@@ -95,8 +96,11 @@ export class Renderer {
     this.fx = new FX(this.scene);
     this.lanes = new Map();       // storm id -> lane phase state
     this.models = new Map();      // creature id -> {model, ...}
-    this.player = buildShark(ACCENT.player, { hull: 0x232b35, size: 1.65, metal: 0.55, shadow: 0.55 });
-    this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.1);
+    loadCreatureTextures(r.capabilities.getMaxAnisotropy());
+    this.player = buildShark(ACCENT.player, { size: 1.65, shadow: 0.55, tint: new THREE.Color(0.86, 0.86, 0.92) });
+    this.player.halo.material.color.copy(ACCENT.player).multiplyScalar(0.32);
+    this.player.halo.scale.setScalar(2.0);
+    this.player.mats[0].userData.u.uGlowAmt.value = 0.9; // the player's cyan markings carry further
     this.scene.add(this.player.root);
 
     this.buildDots();
@@ -424,7 +428,7 @@ export class Renderer {
     if (!entry) {
       let model;
       if (c.kind === 'fish') model = buildBlowfish(ACCENT.food);
-      else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, hull: c.role === 'juv' ? 0x4a5048 : 0x3a3030 });
+      else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, tint: c.role === 'juv' ? new THREE.Color(0.9, 0.88, 0.82) : new THREE.Color(0.7, 0.62, 0.62) });
       this.scene.add(model.root);
       entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.root.scale.x * 1.25 };
       this.models.set(c.id, entry);
@@ -455,7 +459,11 @@ export class Renderer {
       const armed = c.state === 'armed';
       const throb = armed ? 0.75 + 0.35 * Math.pow(Math.max(0, Math.cos(Math.PI * beat)), 8) : 1;
       m.glow.color.copy(tmpC).multiplyScalar(throb);
-      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.42 : 0.34);
+      // hide crossfades from calm scutes to fissured armour; fissures glow like embers on the beat
+      const u = m.skin.userData.u;
+      u.uArmed.value = armed ? 1 : wake * 0.7;
+      u.uGlowAmt.value = armed ? 0.25 + 0.45 * Math.exp(-(beat - Math.floor(beat)) * 5) : 0.5 - 0.2 * wake;
+      m.halo.material.color.copy(tmpC).multiplyScalar(armed ? 0.22 : 0.2);
       const breathe = 1 + 0.06 * Math.sin(beat * Math.PI + entry.seed);
       const inflate = armed ? 1.45 : 1 + wake * 0.3;
       m.body.scale.set(inflate * breathe, (armed ? 1.4 : 0.62 + wake * 0.5) * breathe, (armed ? 1.4 : 0.85 + wake * 0.35) * breathe);

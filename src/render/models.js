@@ -1,64 +1,212 @@
-// Procedural biomechanical creature models: armored plates, glowing seams,
-// pistons and fins. No external assets. Forward = +X, up = +Y.
+// Creature models: smooth, organic forms wearing painted hides that belong to
+// the cloud deck (assets/creatures/*.webp). Gameplay colour lives in the hide's
+// own seams: food glows green, threats glow ember-red, the player cyan-white.
+// Forward = +X, up = +Y. Textures load in the background; until they arrive the
+// materials fall back to a flat hide colour (the title never waits for them).
 import * as THREE from 'three';
 
 const geoCache = {};
 function cached(key, fn) { return geoCache[key] || (geoCache[key] = fn()); }
 
 export const ACCENT = {
-  player: new THREE.Color(0.06, 0.78, 1.1),
-  food: new THREE.Color(0.16, 2.0, 0.4),
-  threat: new THREE.Color(2.6, 0.14, 0.07),
-  amber: new THREE.Color(2.2, 0.95, 0.08),
+  player: new THREE.Color(0.35, 1.25, 1.6),
+  food: new THREE.Color(0.25, 1.9, 0.45),
+  threat: new THREE.Color(2.6, 0.32, 0.08),
+  amber: new THREE.Color(2.2, 1.0, 0.12),
 };
 
-function hullMaterial(tint = 0x3a3f46, metal = 0.85, rough = 0.38) {
-  return new THREE.MeshStandardMaterial({ color: tint, metalness: metal, roughness: rough, flatShading: true });
+// ---------------------------------------------------------------- textures
+const TEX_FILES = {
+  hide: 'shark-hide.webp', belly: 'shark-belly.webp', fishRest: 'blowfish-rest.webp',
+  fishArmed: 'blowfish-armed.webp', fin: 'fin-membrane.webp',
+};
+const shared = {
+  tex: {},
+  uLoaded: { value: 0 },
+};
+/** start loading the hide textures (relative URLs: works from any static host / GitHub Pages) */
+export function loadCreatureTextures(maxAniso = 8) {
+  if (shared.started) return;
+  shared.started = true;
+  const loader = new THREE.TextureLoader();
+  let pending = Object.keys(TEX_FILES).length;
+  for (const [k, f] of Object.entries(TEX_FILES)) {
+    const t = loader.load(`assets/creatures/${f}`, () => {
+      if (--pending === 0) shared.uLoaded.value = 1;
+    }, undefined, () => { /* keep the flat fallback colour */ });
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = k === 'fin' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    t.anisotropy = maxAniso;
+    t.generateMipmaps = true;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    shared.tex[k] = t;
+  }
 }
-function glowMaterial(color) {
-  return new THREE.MeshBasicMaterial({ color: color.clone(), toneMapped: false });
+function tex(k) {
+  if (!shared.tex[k]) loadCreatureTextures();
+  return shared.tex[k];
 }
 
-// --- shared geometries ---------------------------------------------------
+/**
+ * Painted-hide material: a matte MeshStandardMaterial whose albedo comes from
+ * the painted textures (with a flat fallback), plus glowing seams (the dark
+ * grooves of the paint pick up the gameplay colour), a soft warm rim light so
+ * the creature lifts off the deck, and for blowfish a rest -> armed crossfade.
+ */
+function hideMaterial(kind, { tint = new THREE.Color(1, 1, 1), fallback = new THREE.Color(0.62, 0.44, 0.32), repeat = [1, 1], glowCol, glowAmt = 0.6, line = 0 } = {}) {
+  const m = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.9, metalness: kind === 'fin' ? 0.05 : 0.15, envMapIntensity: 0.12,
+    side: kind === 'fin' ? THREE.DoubleSide : THREE.FrontSide,
+    transparent: kind === 'fin', opacity: kind === 'fin' ? 0.82 : 1, depthWrite: kind !== 'fin',
+  });
+  m.defines = { USE_UV: '' };
+  const u = {
+    uLoaded: shared.uLoaded,
+    tA: { value: tex(kind === 'fish' ? 'fishRest' : kind === 'fin' ? 'fin' : 'hide') },
+    tB: { value: tex(kind === 'fish' ? 'fishArmed' : 'belly') },
+    uRepeat: { value: new THREE.Vector2(repeat[0], repeat[1]) },
+    uTint: { value: tint },
+    uFallback: { value: fallback },
+    uGlowCol: { value: glowCol || new THREE.Color(0, 0, 0) },
+    uGlowAmt: { value: glowAmt },
+    uArmed: { value: 0 },
+    uLine: { value: line },
+    uRim: { value: new THREE.Color(1.0, 0.84, 0.66).multiplyScalar(0.22) },
+  };
+  m.userData.u = u;
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vObjN;')
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvObjN = objectNormal;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vObjN;
+uniform sampler2D tA, tB;
+uniform float uLoaded, uGlowAmt, uArmed, uLine;
+uniform vec2 uRepeat;
+uniform vec3 uTint, uFallback, uGlowCol, uRim;
+float hideGroove;`)
+      .replace('#include <map_fragment>', `
+{
+  vec2 tuv = vUv * uRepeat;
+  vec3 c = texture2D(tA, tuv).rgb;
+  ${kind === 'fish' ? 'c = mix(c * 0.85, texture2D(tB, tuv).rgb, uArmed);' : ''}
+  ${kind === 'shark' ? `
+  // pale ribbed belly blended in by the surface's facing
+  vec3 bel = texture2D(tB, vec2(tuv.x * 1.3, tuv.y * 2.0)).rgb;
+  c = mix(c, bel, smoothstep(-0.05, -0.45, normalize(vObjN).y));` : ''}
+  float lum = dot(c, vec3(0.3, 0.55, 0.15));
+  hideGroove = smoothstep(${kind === 'fish' ? '0.07, 0.025' : '0.05, 0.018'}, lum); // linear-space luminance of the painted grooves
+  c = mix(uFallback, c, uLoaded) * uTint;
+  diffuseColor.rgb *= c;
+}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+{
+  // gameplay colour lives in the hide: glowing seams / fissures / markings
+  float g = hideGroove * uLoaded;
+  ${kind === 'shark' ? `
+  // lateral line + gill slits (a few restrained biomechanical details)
+  // v: 0 / 0.5 = the flanks, 0.25 = the back. Lateral lines ride just above each flank,
+  // a thin ridge seam runs down the back, five gill slits behind the head.
+  float vy = vUv.y;
+  float lat = smoothstep(0.022, 0.0, abs(vy - 0.07)) + smoothstep(0.022, 0.0, abs(vy - 0.43));
+  float latLine = lat * smoothstep(0.1, 0.18, vUv.x) * smoothstep(0.95, 0.72, vUv.x);
+  float ridge = smoothstep(0.02, 0.004, abs(vy - 0.25)) * smoothstep(0.08, 0.18, vUv.x) * smoothstep(0.85, 0.6, vUv.x);
+  // dorsolateral lines: what you see from above
+  float dors = (smoothstep(0.016, 0.0, abs(vy - 0.16)) + smoothstep(0.016, 0.0, abs(vy - 0.34))) * smoothstep(0.1, 0.2, vUv.x) * smoothstep(0.9, 0.65, vUv.x);
+  float flank = min(min(abs(vy), abs(vy - 0.5)), abs(vy - 1.0));
+  float gills = smoothstep(0.12, 0.02, abs(fract(vUv.x * 70.0) - 0.5) - 0.36) * step(0.19, vUv.x) * step(vUv.x, 0.262) * smoothstep(0.09, 0.05, flank);
+  g = g * 0.3 + uLine * (latLine * 0.7 + ridge * 1.1 + dors * 0.8 + gills * 0.9);` : ''}
+  ${kind === 'spine' ? 'g = smoothstep(0.35, 0.95, vUv.y);' : ''}
+  ${kind === 'fin' ? 'g = 0.0;' : ''}
+  totalEmissiveRadiance += uGlowCol * g * uGlowAmt;
+  // soft warm rim: separates the creature from the deck like backlit cloud edges
+  float ndv = abs(dot(normal, normalize(vViewPosition)));
+  totalEmissiveRadiance += uRim * pow(1.0 - ndv, 3.0);
+}`);
+  };
+  m.customProgramCacheKey = () => 'hide-' + kind;
+  return m;
+}
+
+// ---------------------------------------------------------------- geometry
+// body radius from nose (t=0) to tail base (t=1): conical snout, deep chest, slim peduncle
+const PROFILE = [[0, 0.004], [0.03, 0.04], [0.1, 0.092], [0.2, 0.142], [0.32, 0.178], [0.45, 0.176], [0.6, 0.142], [0.75, 0.09], [0.9, 0.045], [1, 0.03]];
+function profile(t) {
+  for (let i = 1; i < PROFILE.length; i++) {
+    const [t1, r1] = PROFILE[i];
+    if (t <= t1) {
+      const [t0, r0] = PROFILE[i - 1];
+      const k = (t - t0) / (t1 - t0), sk = k * k * (3 - 2 * k);
+      return r0 + (r1 - r0) * (0.5 * k + 0.5 * sk);
+    }
+  }
+  return 0.03;
+}
+/** shark body: smooth tapered tube along +X; UV u = head->tail, v = around (v=0.25 is the back) */
 function sharkBodyGeo() {
   return cached('sharkBody', () => {
-    // spindle profile along the axis, revolved, then laid along +X
-    const pts = [];
-    const prof = [[0, 0.0], [0.06, 0.09], [0.16, 0.15], [0.3, 0.18], [0.46, 0.17], [0.62, 0.13], [0.78, 0.08], [0.9, 0.05], [1.0, 0.03]];
-    // nose at t=0; flip so the nose ends up at +X
-    for (const [t, r] of prof) pts.push(new THREE.Vector2(r, 1 - t));
-    pts.reverse();
-    const g = new THREE.LatheGeometry(pts, 7);
-    g.rotateZ(-Math.PI / 2);          // axis Y -> +X (tail at x=0, nose at x=1)
-    g.translate(-0.58, 0, 0);
-    g.scale(1, 0.72, 1);
+    const NL = 48, NR = 28;
+    const x0 = 0.52, x1 = -0.56; // nose .. tail base
+    const pos = [], uv = [], idx = [];
+    for (let i = 0; i <= NL; i++) {
+      const t = i / NL;                         // 0 nose .. 1 tail
+      const x = x0 + (x1 - x0) * t;
+      // rounded conical snout, deep chest, long tapering peduncle
+      const r = profile(t);
+      const yc = -0.025 * Math.pow(1 - t, 5) + 0.01 * t;
+      for (let j = 0; j <= NR; j++) {
+        const a = (j / NR) * Math.PI * 2;
+        const s = Math.sin(a), c = Math.cos(a);
+        const ry = r * (s > 0 ? 0.92 : 0.74);    // flatter belly
+        pos.push(x, yc + ry * s, r * 0.94 * c);
+        uv.push(t, j / NR);
+      }
+    }
+    for (let i = 0; i < NL; i++) for (let j = 0; j < NR; j++) {
+      const a = i * (NR + 1) + j, b = a + NR + 1;
+      idx.push(a, a + 1, b, b, a + 1, b + 1);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx);
     g.computeVertexNormals();
     return g;
   });
 }
-function finGeo(points, depth = 0.015) {
-  const s = new THREE.Shape();
-  s.moveTo(points[0][0], points[0][1]);
-  for (let i = 1; i < points.length; i++) s.lineTo(points[i][0], points[i][1]);
-  s.closePath();
-  const g = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false });
-  g.translate(0, 0, -depth / 2);
-  return g;
+
+/** a fin membrane from an outline in the fin's own plane: x along the body, y = span (root at y=0) */
+function finGeo(key, outline, thick = 0.006) {
+  return cached(key, () => {
+    const shape = new THREE.Shape();
+    shape.moveTo(outline[0][0], outline[0][1]);
+    for (let i = 1; i < outline.length; i++) {
+      const [x, y] = outline[i];
+      const [px, py] = outline[i - 1];
+      shape.quadraticCurveTo(px + (x - px) * 0.5 + (y - py) * 0.12, py + (y - py) * 0.5 - (x - px) * 0.12, x, y);
+    }
+    const g = new THREE.ShapeGeometry(shape, 12);
+    // planar UVs: root at v = 0, tip at v = 1
+    const p = g.attributes.position;
+    let minX = Infinity, maxX = -Infinity, maxY = 0;
+    for (let i = 0; i < p.count; i++) { minX = Math.min(minX, p.getX(i)); maxX = Math.max(maxX, p.getX(i)); maxY = Math.max(maxY, Math.abs(p.getY(i))); }
+    const uvs = [];
+    for (let i = 0; i < p.count; i++) uvs.push((p.getX(i) - minX) / (maxX - minX), Math.abs(p.getY(i)) / maxY);
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    g.computeVertexNormals();
+    g.userData.thick = thick;
+    return g;
+  });
 }
-const dorsalGeo = () => cached('dorsal', () => finGeo([[0.12, 0], [-0.12, 0.26], [-0.2, 0.24], [-0.14, 0]]));
-const caudalGeo = () => cached('caudal', () => {
-  const g = finGeo([[0, 0], [-0.22, 0.26], [-0.3, 0.27], [-0.14, 0.02], [-0.3, -0.18], [-0.24, -0.19], [0, 0]], 0.02);
-  g.rotateX(Math.PI / 2); // lay flat-ish so it reads from above: vertical fin seen edge-on otherwise
-  return g;
-});
-const pectoralGeo = () => cached('pect', () => {
-  const g = finGeo([[0.08, 0], [-0.16, 0.3], [-0.24, 0.28], [-0.1, 0]], 0.015);
-  g.rotateX(Math.PI / 2);
-  return g;
-});
-const seamGeo = () => cached('seam', () => new THREE.TorusGeometry(1, 0.03, 4, 14));
-const pistonGeo = () => cached('piston', () => { const g = new THREE.CylinderGeometry(0.018, 0.018, 0.22, 5); g.rotateZ(Math.PI / 2); return g; });
-const eyeGeo = () => cached('eye', () => new THREE.SphereGeometry(0.028, 6, 4));
+const DORSAL = [[0.16, 0], [0.06, 0.12], [-0.06, 0.26], [-0.1, 0.25], [-0.1, 0.14], [-0.14, 0]];
+const PECT = [[0.08, 0], [-0.02, 0.12], [-0.16, 0.3], [-0.2, 0.29], [-0.14, 0.12], [-0.1, 0]];
+const CAUDAL_UP = [[0.02, 0], [-0.1, 0.12], [-0.27, 0.3], [-0.3, 0.29], [-0.2, 0.08], [-0.12, 0]];
+const CAUDAL_DN = [[0.02, 0], [-0.09, 0.08], [-0.2, 0.17], [-0.22, 0.15], [-0.15, 0.04], [-0.1, 0]];
+const SMALL = [[0.05, 0], [-0.02, 0.06], [-0.07, 0.07], [-0.06, 0]];
+
+const eyeGeo = () => cached('eye', () => new THREE.SphereGeometry(0.024, 12, 8));
 
 export function haloTexture() {
   return cached('haloTex', () => {
@@ -71,22 +219,21 @@ export function haloTexture() {
     grd.addColorStop(0.5, 'rgba(255,255,255,0.1)');
     grd.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
-    const t = new THREE.CanvasTexture(c);
-    return t;
+    return new THREE.CanvasTexture(c);
   });
 }
+/** soft under-glow in the gameplay colour (green food, red threat, cyan player) */
 function haloMesh(color, size) {
   const geo = cached('haloGeo', () => { const g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2); return g; });
   const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-    map: haloTexture(), color: color.clone().multiplyScalar(0.35), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false,
+    map: haloTexture(), color: color.clone().multiplyScalar(0.18), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false,
   }));
   m.scale.setScalar(size);
   m.position.y = -0.2;
   m.renderOrder = 2;
   return m;
 }
-
-// dark contact shadow: separates creatures from the bright cloud deck
+/** dark contact shadow: separates creatures from the bright cloud deck */
 function shadowMesh(size, opacity) {
   const geo = cached('haloGeo', () => { const g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2); return g; });
   const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
@@ -98,120 +245,126 @@ function shadowMesh(size, opacity) {
   return m;
 }
 
-// --- shark ----------------------------------------------------------------
-export function buildShark(accent, { hull = 0x3b4048, size = 1, metal = 0.85, shadow = 0.35 } = {}) {
+/** shared glow colour holder: renderer code sets model.glow.color every frame */
+function glowHolder(accent, mats) {
+  const color = accent.clone();
+  for (const m of mats) m.userData.u.uGlowCol.value = color;
+  return { color };
+}
+
+// ---------------------------------------------------------------- shark
+/**
+ * @param accent marking colour (player cyan, juvenile green, predator red)
+ * @param opts.size overall scale, opts.tint hide multiplier, opts.shadow contact-shadow opacity
+ */
+export function buildShark(accent, { size = 1, tint, shadow = 0.4 } = {}) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
-  const hullMat = hullMaterial(hull, metal, 0.42);
-  const darkMat = hullMaterial(0x15191e, metal, 0.5);
-  const glow = glowMaterial(accent);
+  const hideTint = tint || new THREE.Color(0.8, 0.8, 0.86); // ~0.8 with a slight slate cast
+  const hull = hideMaterial('shark', { tint: hideTint, repeat: [1.75, 1], glowAmt: 0.45, line: 1, fallback: new THREE.Color(0.6, 0.42, 0.33) });
+  const finMat = hideMaterial('fin', { tint: hideTint.clone().multiplyScalar(0.78), fallback: new THREE.Color(0.6, 0.42, 0.32) });
+  const glow = glowHolder(accent, [hull]);
 
-  const b = new THREE.Mesh(sharkBodyGeo(), hullMat);
-  body.add(b);
-  // armored plate seams
-  const seams = [];
-  for (const [x, r] of [[0.28, 0.15], [0.1, 0.18], [-0.1, 0.165], [-0.28, 0.12]]) {
-    const s = new THREE.Mesh(seamGeo(), glow);
-    s.scale.set(r * 1.02, r * 0.74, 0.5);
-    s.rotation.y = Math.PI / 2;
-    s.position.x = x;
-    body.add(s); seams.push(s);
+  body.add(new THREE.Mesh(sharkBodyGeo(), hull));
+  // dorsal (vertical), small second dorsal and anal fin
+  const dorsal = new THREE.Mesh(finGeo('dorsal', DORSAL), finMat);
+  dorsal.position.set(0.04, 0.15, 0);
+  const d2 = new THREE.Mesh(finGeo('small', SMALL), finMat);
+  d2.position.set(-0.36, 0.06, 0);
+  const anal = new THREE.Mesh(finGeo('small', SMALL), finMat);
+  anal.position.set(-0.34, -0.05, 0); anal.scale.y = -1;
+  body.add(dorsal, d2, anal);
+  // pectorals: swept back and down, readable from above
+  for (const sgn of [1, -1]) {
+    const pf = new THREE.Mesh(finGeo('pect', PECT), finMat);
+    // fin plane XY (x along body, y = span) rotated so the span reaches out and a little down
+    pf.position.set(0.17, -0.07, 0.1 * sgn);
+    pf.rotation.set(sgn * (Math.PI / 2 + 0.35), 0, 0);
+    body.add(pf);
   }
-  // dorsal ridge seam (long glowing line along the back)
-  const ridge = new THREE.Mesh(cached('ridge', () => new THREE.BoxGeometry(0.62, 0.012, 0.022)), glow);
-  ridge.position.set(0.02, 0.13, 0);
-  body.add(ridge);
-  const dorsal = new THREE.Mesh(dorsalGeo(), darkMat);
-  dorsal.position.set(0.02, 0.1, 0);
-  body.add(dorsal);
-  // pectorals
-  const pl = new THREE.Mesh(pectoralGeo(), darkMat);
-  pl.position.set(0.12, -0.03, 0.12); pl.rotation.y = 0.15;
-  const pr = new THREE.Mesh(pectoralGeo(), darkMat);
-  pr.scale.z = -1; pr.position.set(0.12, -0.03, -0.12); pr.rotation.y = -0.15;
-  body.add(pl, pr);
-  // pistons along the flanks
-  for (const z of [0.1, -0.1]) {
-    const p = new THREE.Mesh(pistonGeo(), glow);
-    p.position.set(-0.2, 0.02, z * 0.95);
-    body.add(p);
-  }
-  // eyes
-  for (const z of [0.075, -0.075]) {
-    const e = new THREE.Mesh(eyeGeo(), glow);
-    e.position.set(0.47, 0.04, z);
+  // eyes: dark, with a glint of the marking colour
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x120c0a, roughness: 0.3, metalness: 0.1, emissive: accent.clone().multiplyScalar(0.25) });
+  for (const z of [0.068, -0.068]) {
+    const e = new THREE.Mesh(eyeGeo(), eyeMat);
+    e.position.set(0.39, 0.035, z);
     body.add(e);
   }
-  // tail assembly (pivots for the beat-synced sweep)
+  // tail: pivots at the peduncle for the beat-synced stroke
   const tail = new THREE.Group();
-  tail.position.set(-0.5, 0, 0);
+  tail.position.set(-0.54, 0.01, 0);
   body.add(tail);
-  const stalk = new THREE.Mesh(cached('stalk', () => { const g = new THREE.ConeGeometry(0.05, 0.22, 6); g.rotateZ(Math.PI / 2); g.translate(-0.08, 0, 0); return g; }), hullMat);
-  tail.add(stalk);
   const tail2 = new THREE.Group();
-  tail2.position.set(-0.17, 0, 0);
+  tail2.position.set(-0.02, 0, 0);
   tail.add(tail2);
-  const caudal = new THREE.Mesh(caudalGeo(), darkMat);
-  tail2.add(caudal);
-  const tseam = new THREE.Mesh(seamGeo(), glow);
-  tseam.scale.set(0.05, 0.05, 0.5); tseam.rotation.y = Math.PI / 2;
-  tail2.add(tseam);
+  const up = new THREE.Mesh(finGeo('cup', CAUDAL_UP), finMat);
+  const dn = new THREE.Mesh(finGeo('cdn', CAUDAL_DN), finMat);
+  dn.scale.y = -1;
+  tail2.add(up, dn);
 
-  const halo = haloMesh(accent, 1.7);
+  const halo = haloMesh(accent, 1.5);
   root.add(halo);
-  root.add(shadowMesh(1.6, shadow));
+  root.add(shadowMesh(1.5, shadow));
   root.scale.setScalar(size);
-  return { root, body, tail, tail2, glow, halo, seams, kind: 'shark' };
+  return { root, body, tail, tail2, glow, halo, seams: [], kind: 'shark', mats: [hull, finMat] };
 }
 
-// --- blowfish ---------------------------------------------------------------
-const fishBodyGeo = () => cached('fishBody', () => new THREE.IcosahedronGeometry(0.26, 1));
-const spikeGeo = () => cached('spike', () => { const g = new THREE.ConeGeometry(0.035, 0.16, 4); g.translate(0, 0.08, 0); return g; });
+// ---------------------------------------------------------------- blowfish
+const fishBodyGeo = () => cached('fishBody', () => {
+  const g = new THREE.SphereGeometry(0.26, 40, 28);
+  g.rotateZ(-Math.PI / 2); // poles along X so the seam/poles sit at mouth and tail
+  g.scale(1.08, 1, 1);
+  return g;
+});
+const spineGeo = () => cached('spine', () => { const g = new THREE.ConeGeometry(0.03, 0.15, 10); g.translate(0, 0.075, 0); return g; });
 
 export function buildBlowfish(accent) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
-  const hullMat = hullMaterial(0x4a4038);
-  const glow = glowMaterial(accent);
-  const shell = new THREE.Mesh(fishBodyGeo(), hullMat);
-  body.add(shell);
-  // equatorial and meridian seams
-  const eq = new THREE.Mesh(seamGeo(), glow);
-  eq.scale.set(0.265, 0.265, 0.6); eq.rotation.x = Math.PI / 2;
-  const mer = new THREE.Mesh(seamGeo(), glow);
-  mer.scale.set(0.265, 0.265, 0.6);
-  body.add(eq, mer);
-  // spikes on icosahedron vertices (hidden when resting)
+  const skin = hideMaterial('fish', { repeat: [2, 1], glowAmt: 0.35, fallback: new THREE.Color(0.75, 0.6, 0.45) });
+  const spineMat = hideMaterial('spine', { repeat: [1, 1], glowAmt: 0.9, fallback: new THREE.Color(0.55, 0.36, 0.25), tint: new THREE.Color(0.8, 0.7, 0.65) });
+  const finMat = hideMaterial('fin', { fallback: new THREE.Color(0.8, 0.62, 0.48) });
+  const glow = glowHolder(accent, [skin, spineMat]);
+  body.add(new THREE.Mesh(fishBodyGeo(), skin));
+
+  // spines (fibonacci sphere), extend when armed
   const spikes = new THREE.Group();
-  const ico = new THREE.IcosahedronGeometry(0.25, 0);
-  const pos = ico.attributes.position;
-  const seen = new Set();
-  const up = new THREE.Vector3(0, 1, 0);
-  for (let i = 0; i < pos.count; i++) {
-    const v = new THREE.Vector3().fromBufferAttribute(pos, i);
-    const key = v.toArray().map((x) => x.toFixed(3)).join();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const s = new THREE.Mesh(spikeGeo(), glow);
-    s.position.copy(v);
-    s.quaternion.setFromUnitVectors(up, v.clone().normalize());
+  const N = 34, upV = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < N; i++) {
+    const y = 1 - (2 * (i + 0.5)) / N;
+    const r = Math.sqrt(1 - y * y), a = i * 2.39996;
+    const v = new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
+    if (v.x > 0.82 || v.x < -0.85) continue; // keep the face and tail clear
+    const s = new THREE.Mesh(spineGeo(), spineMat);
+    s.position.copy(v).multiplyScalar(0.235);
+    s.quaternion.setFromUnitVectors(upV, v);
     spikes.add(s);
   }
   body.add(spikes);
-  // little tail fin and eyes
-  const tail = new THREE.Mesh(cached('ftail', () => finGeo([[0, 0], [-0.14, 0.1], [-0.14, -0.1]], 0.02)), hullMaterial(0x2a2420));
-  tail.position.set(-0.24, 0, 0);
-  tail.rotation.x = Math.PI / 2;
+  // tail fin, little pectorals
+  const tail = new THREE.Mesh(finGeo('ftail', [[0.02, 0], [-0.08, 0.1], [-0.13, 0.11], [-0.1, 0], [-0.13, -0.11], [-0.08, -0.1], [0.02, 0]]), finMat);
+  tail.position.set(-0.27, 0, 0);
   body.add(tail);
-  for (const z of [0.12, -0.12]) {
-    const e = new THREE.Mesh(eyeGeo(), glow);
+  for (const sgn of [1, -1]) {
+    const pf = new THREE.Mesh(finGeo('fpect', [[0.03, 0], [-0.03, 0.07], [-0.08, 0.075], [-0.05, 0]]), finMat);
+    pf.position.set(0.04, -0.02, 0.24 * sgn);
+    pf.rotation.set(sgn * (Math.PI / 2 + 0.2), 0, 0);
+    body.add(pf);
+  }
+  // eyes: cream sclera, dark pupil
+  const scl = new THREE.MeshStandardMaterial({ color: 0xe8dcc4, roughness: 0.4 });
+  const pup = new THREE.MeshStandardMaterial({ color: 0x0c0806, roughness: 0.2 });
+  for (const z of [0.1, -0.1]) {
+    const e = new THREE.Mesh(cached('feye', () => new THREE.SphereGeometry(0.045, 14, 10)), scl);
     e.position.set(0.2, 0.08, z);
+    const p = new THREE.Mesh(cached('fpup', () => new THREE.SphereGeometry(0.024, 10, 8)), pup);
+    p.position.set(0.035, 0.004, z * 0.25);
+    e.add(p);
     body.add(e);
   }
-  const halo = haloMesh(accent, 1.15);
+  const halo = haloMesh(accent, 1.1);
   root.add(halo);
-  root.add(shadowMesh(0.9, 0.3));
-  return { root, body, spikes, tail, glow, halo, kind: 'fish' };
+  root.add(shadowMesh(0.9, 0.38));
+  return { root, body, spikes, tail, glow, halo, kind: 'fish', skin, mats: [skin, spineMat, finMat] };
 }
