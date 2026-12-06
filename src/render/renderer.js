@@ -216,6 +216,9 @@ export class Renderer {
           this.fx.wave(e.x, e.y, new THREE.Color(2.0, 0.4, 0.2), 1.6, 0.5);
           break;
         }
+        case 'fishLeave':
+          this.fx.burst(e.x, e.y, new THREE.Color(0.5, 0.45, 0.42), 30, 1.2, 0.8, 1.4);
+          break;
         case 'restart':
           this.clearModels();
           this.cam.init = false;
@@ -255,7 +258,8 @@ export class Renderer {
     const jumpMode = sim.inJumpView;
     const tgt = p.mode === 'jump' ? sim.jumpTarget() : null;
     for (const s of near) sim.materialize(s);
-    const warn = this.updateLanes(sim, near, dtBeats);
+    this.frameNo = (this.frameNo || 0) + 1;
+    this.updateLanes(sim, near, dtBeats);
     // creatures
     const seen = new Set();
     for (const s of near) {
@@ -276,13 +280,13 @@ export class Renderer {
     // clouds
     const hi = p.mode === 'stream' || p.mode === 'glide' || p.mode === 'flounder' ? (p.glide ? p.glide.toRing : p.ring) : -1;
     this.orbitVis += ((jumpMode ? 1 : 0) - this.orbitVis) * Math.min(1, dt * 5);
-    const targetId = tgt && tgt.storm ? tgt.storm.id : p.mode === 'flight' && p.flight ? p.flight.targetId : null;
     const storms = near
       .map((s) => ({ s, d: Math.hypot(s.cx - this.cam.fx, s.cy - this.cam.fy) - s.outerR }))
       .sort((a, b) => a.d - b.d)
       .map(({ s }) => ({
         id: s.id, cx: s.cx, cy: s.cy, outerR: s.outerR, spin: s.spin, hue: s.hue, n: s.n,
-        active: s.id === storm.id, dirMask: 0, phases: this.lanes.get(s.id).phase,
+        active: s.id === storm.id, dirMask: this.lanes.get(s.id).mask,
+        phases: this.lanes.get(s.id).phase, bphases: this.lanes.get(s.id).bphase,
       }));
     const c = this.cam;
     const fwd = this.camMode === 'forward';
@@ -291,8 +295,7 @@ export class Renderer {
       eyeX: fwd ? c.ex : c.fx, eyeY: fwd ? c.ey : c.fy, camPos: this.camera.position,
       size: fwd ? 900 : Math.max(80, c.dist * 8),
       fadeNear: fwd ? 30 + 40 * this.jumpFx : c.dist * 1.1, fadeFar: fwd ? 170 + 120 * this.jumpFx : c.dist * 2.8,
-      storms, warn, hi, orbit: this.orbitVis, target: targetId,
-      targetAmt: targetId ? 0.6 + 0.3 * Math.sin(this.time * 8) : 0, flick: this.time * 25,
+      storms, hi, orbit: this.orbitVis, sag: this.flounderFx,
     });
 
     this.fx.update(dt);
@@ -312,37 +315,35 @@ export class Renderer {
     this.composer.render(dt);
   }
 
-  /** accumulate each lane's rotation in beat-time (continuous across tempo changes and reversals) */
-  updateLanes(sim, near, dtBeats) {
+  /**
+   * Accumulate each lane's rotation in beat-time (continuous across tempo changes).
+   * Lanes drift at 0.8x a rider's speed; billows on a boundary ride the mean of
+   * the two neighbouring lanes (the eye and the open deck count as still).
+   */
+  updateLanes(sim, storms, dtBeats) {
     const active = sim.activeStorm;
-    const warn = new Array(MAXL).fill(0);
-    for (const s of near) {
+    for (const s of storms) {
       let L = this.lanes.get(s.id);
+      const dirs = sim.laneDirs(s);
       if (!L) {
-        L = { phase: new Array(MAXL).fill(0), lastDir: new Array(MAXL).fill(0), revBeat: new Array(MAXL).fill(-99) };
-        for (let k = 0; k < MAXL; k++) L.phase[k] = Math.random() * Math.PI * 2;
+        L = { phase: new Array(MAXL).fill(0), bphase: new Array(MAXL).fill(0), w: new Array(MAXL).fill(0), mask: 0 };
+        for (let k = 0; k < MAXL; k++) { L.phase[k] = Math.random() * TAU; L.bphase[k] = Math.random() * TAU; }
+        for (let k = 0; k < s.n; k++) if (dirs[k] > 0) L.mask += 1 << k;
         this.lanes.set(s.id, L);
       }
-      const isActive = s.id === active.id;
-      const v = 0.8 * CFG.playerSpeed * (isActive ? sim.moveScale : sim.speedScale);
+      L.seen = this.frameNo;
+      const v = 0.8 * CFG.playerSpeed * (s.id === active.id ? sim.moveScale : sim.speedScale);
       for (let k = 0; k <= s.n; k++) {
-        const lane = Math.min(k, s.n - 1);
-        const st = s.state.streams[lane];
-        const dir = dirAt(s, lane, sim.beat);
-        if (L.lastDir[k] && dir !== L.lastDir[k]) L.revBeat[k] = sim.beat;
-        L.lastDir[k] = dir;
-        let f = 1;
-        if (isActive) {
-          const toRev = st.nextRev - sim.beat;
-          if (toRev > 0 && toRev <= 2) f = toRev / 2;                   // slow to a stop...
-          f = Math.min(f, Math.max(0, Math.min(1, sim.beat - L.revBeat[k]))); // ...then spin up the other way
-          if (k < s.n && toRev > 0 && toRev <= CFG.reverseWarnBeats + 0.01) warn[k] = 1 - toRev / (CFG.reverseWarnBeats + 1);
-        }
         const r = k < s.n ? CFG.ringR0 + k * CFG.ringSpacing : s.outerR + CFG.orbitGap;
-        L.phase[k] = (L.phase[k] + (dir * f * v / r) * dtBeats) % (Math.PI * 2);
+        L.w[k] = (dirs[Math.min(k, s.n - 1)] * v) / r;
+        L.phase[k] = (L.phase[k] + L.w[k] * dtBeats) % TAU;
+      }
+      for (let k = 0; k <= s.n; k++) {
+        const wl = k > 0 ? L.w[k - 1] : 0, wh = k < s.n ? L.w[k] : 0;
+        L.bphase[k] = (L.bphase[k] + 0.5 * (wl + wh) * dtBeats) % TAU;
       }
     }
-    return warn;
+    if (this.lanes.size > 400) for (const [id, L] of this.lanes) if (L.seen !== this.frameNo) this.lanes.delete(id);
   }
 
   updateCreature(c, storm, sim, beat, dt) {

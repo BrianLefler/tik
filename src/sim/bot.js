@@ -44,6 +44,9 @@ export class Bot {
     const storm = sim.activeStorm;
     if (storm.id !== this.lastStorm) { this.lastStorm = storm.id; this.stormBeats = 0; }
     this.stormBeats++;
+    // hunger for progress: beats since the last meal (a stuck bot heads out)
+    if (sim.eaten !== this.lastEaten) { this.lastEaten = sim.eaten; this.idle = 0; }
+    this.idle = (this.idle || 0) + 1;
     if (p.mode === 'jump') return this.decideJump(sim);
     this.jumpBeats = 0;
     if (p.mode !== 'stream' && p.mode !== 'glide') return 0;
@@ -63,6 +66,9 @@ export class Bot {
     return 0;
   }
 
+  /** beats without a meal before a stuck bot heads out (longer at slow game speeds) */
+  idleLimit() { return 40 * Math.max(1, 2 / this.k); }
+
   shouldLeave(sim, storm) {
     const cs = storm.state.creatures;
     let food = 0;
@@ -71,7 +77,7 @@ export class Bot {
       if (c.kind === 'fish' && c.state === 'rest' && c.wakeAt - sim.beat > 5) food++;
       if (c.kind === 'shark' && c.role === 'juv' && this.stormBeats < 90) food++;
     }
-    return food === 0;
+    return food === 0 || this.idle > this.idleLimit();
   }
 
   predictCreatures(sim, storm) {
@@ -166,7 +172,7 @@ export class Bot {
     const ang = m.angle;
     const beatH = beat0 + H;
     if (leaving) {
-      score -= (storm.n - 1 - ring) * 2;
+      score -= (storm.n - 1 - ring) * (2 + Math.max(0, this.idle - this.idleLimit()) * 0.5);
     } else {
       let bestF = 0, sumF = 0;
       for (const pr of preds) {

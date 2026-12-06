@@ -15,10 +15,9 @@ export function ringRadius(storm, ring) {
   return ringRadiusN(ring);
 }
 
-/** Current direction (+1 CCW / -1 CW) of a stream at a given beat. */
-export function dirAt(storm, ring, beat) {
-  const st = storm.state.streams[Math.min(ring, storm.n - 1)];
-  return beat >= st.nextRev ? -st.dir : st.dir;
+/** Direction (+1 CCW / -1 CW) of a stream. Currents never reverse; `beat` is kept for API stability. */
+export function dirAt(storm, ring, beat) { // eslint-disable-line no-unused-vars
+  return storm.state.streams[Math.min(ring, storm.n - 1)].dir;
 }
 
 /** Advance a ring-bound mover (player or creature). Returns true when a glide finishes. */
@@ -57,6 +56,18 @@ export function radiusOf(c) {
   if (c.kind === 'fish') return c.state === 'armed' ? CFG.fishArmedRadius : CFG.fishRestRadius;
   return CFG.sharkRadius * c.size;
 }
+/** A storm's fixed current directions: the first draws of its materialisation rng. */
+function drawDirs(rng, storm) {
+  const out = [];
+  let dir = rng() < 0.5 ? 1 : -1;
+  for (let k = 0; k < storm.n; k++) {
+    // the first storm alternates, so the warm / cool direction colours read at once
+    if (k > 0 && (storm.first || rng() < 0.55)) dir = -dir;
+    out.push(dir);
+  }
+  return out;
+}
+
 export const isThreat = (c) => (c.kind === 'fish' ? c.state === 'armed' : c.role === 'pred');
 export const isFood = (c) => (c.kind === 'fish' ? c.state === 'rest' : c.role === 'juv');
 
@@ -124,17 +135,19 @@ export class Sim {
     this.enterStorm(first, 1, Math.PI / 2, true);
   }
 
+  /** Lane directions of any storm, without materialising its creatures (for distant rendering). */
+  laneDirs(storm) {
+    if (storm.state) return storm.state.streams.map((s) => s.dir);
+    if (!storm._dirs) storm._dirs = drawDirs(mulberry32(hash(this.seed, storm.i, storm.j, 99)), storm);
+    return storm._dirs;
+  }
+
   materialize(storm) {
     if (storm.state) return storm;
     const rng = mulberry32(hash(this.seed, storm.i, storm.j, 99));
     const n = storm.n;
     const d = storm.first ? 0 : storm.dist; // difficulty 1..
-    const streams = [];
-    let dir = rng() < 0.5 ? 1 : -1;
-    for (let k = 0; k < n; k++) {
-      if (k > 0 && !storm.first && rng() < 0.55) dir = -dir;
-      streams.push({ dir, nextRev: Infinity });
-    }
+    const streams = drawDirs(rng, storm).map((dir) => ({ dir }));
     // One "safe lane" per storm never holds an armed blowfish (its resting fish
     // never wake), so a survivable route always exists.
     const safe = storm.first ? 1 : irange(rng, 0, n - 1);
@@ -231,9 +244,6 @@ export class Sim {
         const lo = 24 * scale, hi = 48 * scale;
         const t = lo + (hi - lo) * ((idx + rng()) / Math.max(1, resting.length));
         c.wakeAt = Math.round(this.beat + t);
-      });
-      st.streams.forEach((s) => {
-        s.nextRev = Math.round(this.beat + (storm.first ? range(rng, 48, 80) : range(rng, 18, 44)));
       });
     }
     // Arrival grace: shove threats away from the entry point.
@@ -416,12 +426,13 @@ export class Sim {
         const f = p.flight;
         f.t += dt;
         const tgt = this.world.byId(f.targetId);
-        {
-          // home on the chosen storm: gentle aim assist for near misses, and the
-          // jet stream bends a wild launch into the nearest storm
+        if (!f.direct) {
+          // Last resort only: a launch whose line misses every storm within range
+          // is bent by the jet stream into the nearest storm. Aimed launches fly
+          // a true straight tangent line.
           const want = Math.atan2(tgt.cy - p.y, tgt.cx - p.x);
           const cur = Math.atan2(p.hy, p.hx);
-          const turn = CFG.homingTurn * this.speedScale * (f.direct ? 1.5 : 1) * (1 + f.t * 0.3) * dt;
+          const turn = CFG.homingTurn * this.speedScale * (1 + f.t * 0.3) * dt;
           const dd = angDiff(cur, want);
           const na = cur + Math.max(-turn, Math.min(turn, dd));
           p.hx = Math.cos(na); p.hy = Math.sin(na);
@@ -430,9 +441,9 @@ export class Sim {
         p.x += p.hx * fs * dt;
         p.y += p.hy * fs * dt;
         // arrive at any storm other than the origin
-        for (const s of this.world.stormsNear(p.x, p.y, 2)) {
+        for (const s of this.world.stormsNear(p.x, p.y, CFG.aimTolerance + 2)) {
           if (s.id === f.originId) continue;
-          if (Math.hypot(s.cx - p.x, s.cy - p.y) <= s.outerR + 0.3) {
+          if (Math.hypot(s.cx - p.x, s.cy - p.y) <= s.outerR + CFG.aimTolerance) {
             p.flight = null;
             this.enterStorm(s, s.n - 1, Math.atan2(p.y - s.cy, p.x - s.cx));
             return; // storm switched; next substep continues
@@ -542,22 +553,21 @@ export class Sim {
     if (this.state === 'play' && p.mode !== 'dead') {
       this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
     }
-    // stream reversals (telegraphed)
-    st.streams.forEach((s, i) => {
-      if (s.nextRev - k === CFG.reverseWarnBeats) this.emit('reverseWarn', { storm: storm.id, ring: i });
-      if (k >= s.nextRev) {
-        s.dir = -s.dir;
-        const rng = this.rng;
-        s.nextRev = k + Math.round(storm.first ? range(rng, 40, 72) : range(rng, Math.max(14, 30 - 3 * st.d), Math.max(30, 56 - 3 * st.d)));
-        this.emit('reverse', { storm: storm.id, ring: i, dir: s.dir });
-      }
-    });
     // blowfish waking
     for (const c of st.creatures) {
-      if (c.kind !== 'fish' || c.state !== 'rest' || !c.alive) continue;
+      if (c.kind !== 'fish' || !c.alive) continue;
+      if (c.state === 'armed' && c.leaveAt !== undefined && k >= c.leaveAt) {
+        // A woken blowfish stays armed for a while, then sinks out of the storm:
+        // waiting costs you the food, but never walls a storm in forever.
+        c.alive = false;
+        this.emit('fishLeave', { id: c.id, x: c.x, y: c.y });
+        continue;
+      }
+      if (c.state !== 'rest') continue;
       if (c.wakeAt - k === CFG.wakeWarnBeats) this.emit('wakeWarn', { id: c.id });
       if (k >= c.wakeAt) {
         c.state = 'armed';
+        c.leaveAt = k + CFG.armedBeats + Math.floor(this.rng() * 12);
         this.emit('wake', { id: c.id, x: c.x, y: c.y });
       }
     }

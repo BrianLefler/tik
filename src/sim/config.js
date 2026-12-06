@@ -29,6 +29,7 @@ export const CFG = {
   fishRestRadius: 0.32,
   fishArmedRadius: 0.45,
   wakeWarnBeats: 6,
+  armedBeats: 24,            // a woken blowfish sinks away 24-35 beats after arming (gate fish stay)
 
   // rival sharks
   juvSpeed: 1.15,
@@ -41,15 +42,12 @@ export const CFG = {
   fishFood: 0.021,
   juvFood: 0.075,
 
-  // streams
-  reverseWarnBeats: 4,
-
   // jump / launch
   orbitGap: 1.5,
   launchSpeed: 3.0,          // x speedScale: ~6 units/beat at the default
-  launchRange: 110,
-  aimTolerance: 1.6,         // a launch counts as aimed at a storm within this margin
-  homingTurn: 0.13,          // rad per unit of speedScale per beat (grows while homing)
+  launchRange: 72,           // a straight line must reach a storm within this distance, else the fallback bends it
+  aimTolerance: 1.4,         // storm hit radius = outerR + this (flight is a straight line)
+  homingTurn: 0.13,          // fallback only: jet-stream bend when a launch misses everything
 
   // death
   deathBeats: 3,

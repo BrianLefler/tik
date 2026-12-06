@@ -18,8 +18,10 @@ served over HTTP; opening `index.html` as a `file://` URL won't load the ES modu
 ## Play
 
 Every storm is a whirlpool of cloud lanes. Each lane (stream) is its own band of streaky cloud
-flowing in its current's direction, and it carries you along with it. Your lane glows brighter. A lane
-about to reverse flickers amber, then visibly slows, stops and turns. Changing lanes is your only
+flowing in its current's direction, and it carries you along with it. Direction is colour, everywhere:
+**warm amber / ochre lanes flow clockwise, cool teal / steel-blue lanes flow counter-clockwise**.
+Where opposite currents meet, their edges roll up into billows. Currents never reverse. Your lane glows
+a little brighter. Changing lanes is your only
 control, and a change only works **on the beat**.
 
 | Action | Keyboard | Touch / mouse |
@@ -44,7 +46,8 @@ control, and a change only works **on the beat**.
   launch orbit (a faint band outside the storm) and a trajectory line shows where you'd go. The target
   storm's rim lights up green; aim is forgiving. Move outward on the beat again to launch, or inward to
   cancel. The tempo never changes for jumps; flights take roughly 4 to 8 beats.
-- Blowfish drift slowly, sleeping or armed. Armed ones form gates and walls with gaps. Every storm has one
+- Blowfish drift slowly, sleeping or armed. Sleeping ones you leave too long arm themselves, then
+  sink out of the storm a little later (you lose the meal). Armed ones form gates and walls with gaps. Every storm has one
   lane that never arms, and arriving creatures are shoved away from your landing point.
 - The tempo creeps up the longer you play cleanly, and the music adds layers as it does.
 
@@ -76,7 +79,7 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 `step(dtBeats)` and `input(dir, beatTime)`, so it runs in Node. The tests cover:
 
 - rhythm judgement, floundering and tempo
-- eating, waking blowfish and current reversals
+- eating, waking blowfish (and woken blowfish sinking away), fixed current directions
 - death and restart, and starvation
 - jump view, cancelling and launching. Every launch must land in another storm, and the tempo stays put.
 - the speed sliders: angular speed scales linearly, and there is no tunnelling at 4×

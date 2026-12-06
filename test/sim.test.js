@@ -152,20 +152,27 @@ test('(d) resting blowfish wake up (with a telegraph) if the player dawdles', ()
   assert.ok(seen.has('wake'));
   assert.ok(fish.every((f) => f.state === 'armed' || !f.alive));
   assert.ok(sleepers.every((f) => f.state === 'rest'), 'safe-lane fish never arm');
+  // woken fish sink away after a while so a storm never stays walled in; gate fish stay
+  const gates = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'armed' && c.leaveAt === undefined);
+  for (let b = 0; b < 120; b++) { sim.step(1); for (const t of types(sim)) seen.add(t); }
+  assert.ok(seen.has('fishLeave'));
+  assert.ok(fish.every((f) => !f.alive), 'woken fish have left');
+  assert.ok(gates.every((f) => f.alive), 'gate fish stay');
 });
 
-test('streams reverse with a telegraph and creatures follow the current', () => {
-  const { sim, storm } = arena({ n: 3, ring: 0, dirs: [1, 1, 1], revs: [Infinity, 10, Infinity] });
+test('currents never reverse and creatures follow the current', () => {
+  const { sim, storm } = arena({ n: 3, ring: 0, dirs: [1, -1, 1] });
   const f = makeFish(1, 0);
   storm.state.creatures.push(f);
-  sim.step(5);
-  assert.ok(f.angle > 0);
   const evs = [];
-  for (let i = 0; i < 6; i++) { sim.step(1); evs.push(...types(sim)); }
-  assert.ok(evs.includes('reverseWarn') && evs.includes('reverse'));
-  assert.equal(dirAt(storm, 1, sim.beat), -1);
-  const a = f.angle; sim.step(2);
-  assert.ok(f.angle < a);
+  let a = f.angle;
+  for (let i = 0; i < 200; i++) {
+    sim.step(1); evs.push(...types(sim));
+    assert.ok(f.angle < a, 'fish keeps drifting clockwise');
+    a = f.angle;
+  }
+  assert.ok(!evs.some((e) => /^reverse/.test(e)));
+  assert.deepEqual(storm.state.streams.map((s) => s.dir), [1, -1, 1]);
 });
 
 test('(e) jump view: enter, cancel, enter, launch → always lands in another storm', () => {

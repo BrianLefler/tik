@@ -368,15 +368,6 @@ export class Music {
         this.tape.frequency.setValueAtTime(300, t);
         this.tape.frequency.exponentialRampToValueAtTime(18000, t + 1.2);
         break;
-      case 'reverseWarn':
-        if (e.storm !== sim.activeId) break;
-        this.tone(t, 660, 990, 0.18, 0.08, 'triangle');
-        this.tone(t + 0.12, 990, 660, 0.18, 0.06, 'triangle');
-        break;
-      case 'reverse':
-        if (e.storm !== sim.activeId) break;
-        this.sweep(t, 300, 1800, 0.35, 0.12, 'bandpass', 3);
-        break;
       case 'wake':
         this.tone(t, 1800, 2400, 0.25, 0.05, 'square');
         this.sweep(t, 6000, 3000, 0.2, 0.12, 'highpass', 1);

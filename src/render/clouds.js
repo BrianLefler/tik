@@ -7,8 +7,9 @@
 import * as THREE from 'three';
 import { CFG } from '../sim/config.js';
 
-export const MAX_STORMS = 8;
-export const MAXL = 11; // 10 lanes + launch orbit
+export const MAX_STORMS = 24;
+export const MAXL = 12; // lanes + launch orbit (phases) / lane boundaries, packed 4 per vec4
+const FLOW_STORMS = 6; // nearest storms that swirl the deck
 
 const vert = /* glsl */ `
 varying vec2 vW;
@@ -29,14 +30,12 @@ uniform float uFadeNear, uFadeFar;
 uniform vec3 uHaze;
 uniform int uCount;
 uniform vec4 uStormA[${MAX_STORMS}];   // cx, cy, outerR, spin
-uniform vec4 uStormB[${MAX_STORMS}];   // hue, active(0/1), n, dirMask
-uniform float uPhase[${MAX_STORMS * MAXL}];
-uniform float uWarn[${MAXL}];          // active storm only
+uniform vec4 uStormB[${MAX_STORMS}];   // palette variation, active(0/1), n, dirMask (bit k = lane k flows CCW)
+uniform vec4 uPhase[${MAX_STORMS * 3}];  // lane rotation phases (index n = launch orbit)
+uniform vec4 uBPhase[${MAX_STORMS * 3}]; // billow phases for boundary k (between lanes k-1 and k)
 uniform float uHi;                     // active storm: player's lane (-1 none)
 uniform float uOrbit;                  // active storm: launch-orbit emphasis 0..1
-uniform int uTarget;                   // jump target storm index (-1 none)
-uniform float uTargetAmt;
-uniform float uFlick;                  // fast flicker clock
+uniform float uSag;                    // flounder: world sags in colour
 uniform float uR0, uSp, uGap;
 
 vec2 hash2(vec2 p) {
@@ -80,7 +79,7 @@ float zonal(float y) { return sin(y * 0.045) * 0.9 + sin(y * 0.113 + 1.3) * 0.5;
 // advect the deck backwards through the flow for time t (zonal jets + mild storm swirl)
 vec2 flow(vec2 p, float t) {
   vec2 q = p;
-  for (int i = 0; i < ${MAX_STORMS}; i++) {
+  for (int i = 0; i < ${FLOW_STORMS}; i++) {
     if (i >= uCount) break;
     vec4 s = uStormA[i];
     vec2 d = q - s.xy;
@@ -118,14 +117,42 @@ vec3 deck(vec2 q, vec2 p) {
   return c;
 }
 
-vec3 stormTint(float h) {
-  if (h < 0.3) return vec3(0.70, 0.24, 0.14);       // deep red
-  if (h < 0.55) return vec3(0.95, 0.90, 0.80);      // white oval
-  if (h < 0.8) return vec3(0.50, 0.72, 0.86);       // teal / blue-white
-  return vec3(0.90, 0.57, 0.28);                    // orange
+float pick(vec4 v, int c) { return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
+float lanePhase(int i, int k) { return pick(uPhase[i * 3 + k / 4], k - (k / 4) * 4); }
+float bndPhase(int i, int k) { return pick(uBPhase[i * 3 + k / 4], k - (k / 4) * 4); }
+float laneDir(float mask, float k) { return mod(floor(mask / exp2(k) + 0.001), 2.0) > 0.5 ? 1.0 : -1.0; }
+float h11(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
+
+// Direction is colour, everywhere: clockwise lanes are warm (amber / ochre / rust),
+// counter-clockwise lanes are cool (teal / steel blue / ice). var shifts a storm's
+// palette within each family; neighbouring same-direction lanes get different shades.
+vec3 laneTint(float dir, float k, float n, float var) {
+  float a = fract(var * 1.7 + k * 0.41);
+  vec3 c;
+  if (dir < 0.0) {
+    vec3 w1 = vec3(0.92, 0.66, 0.38), w2 = vec3(0.74, 0.47, 0.30), w3 = vec3(0.95, 0.84, 0.64);
+    c = a < 0.5 ? mix(w1, w2, a * 2.0) : mix(w2, w3, a * 2.0 - 1.0);
+  } else {
+    vec3 c1 = vec3(0.42, 0.62, 0.66), c2 = vec3(0.50, 0.58, 0.72), c3 = vec3(0.74, 0.84, 0.88);
+    c = a < 0.5 ? mix(c1, c2, a * 2.0) : mix(c2, c3, a * 2.0 - 1.0);
+  }
+  // same-direction neighbours: alternate a lighter and a deeper shade
+  return c * (0.84 + 0.2 * k / max(1.0, n - 1.0)) * (mod(k, 2.0) > 0.5 ? 0.78 : 1.08);
 }
 
-float bit(float mask, float k) { return mod(floor(mask / pow(2.0, k)), 2.0); }
+// streaky cloud texture of one lane, in its own rotating frame
+vec3 laneCloud(vec3 tint, float ang, float r, float ph, float k, float seed) {
+  float rk = uR0 + k * uSp;
+  float Pk = max(3.0, floor(6.2831853 * rk / 2.6));
+  float u = fract((ang - ph) / 6.2831853) * Pk;
+  float v = (r - rk) / 0.34 + k * 7.31 + seed;
+  float st = pfbm(vec2(u, v), Pk);
+  float rid = 1.0 - abs(pnoise(vec2(u * 3.0, v * 1.5 + 3.0), Pk * 3.0) * 2.0);
+  rid = pow(max(rid, 0.0), 4.0);
+  float sp = sin(2.0 * (ang - ph) + 2.5 * log(r + 0.5) + seed * 2.0);   // spiral arm, sheared by the lane
+  float sh = clamp(0.6 + st * 1.4 + rid * 0.4 + sp * 0.1, 0.0, 1.6);
+  return tint * (0.34 + 0.44 * sh);
+}
 
 void main() {
   vec2 p = vW;
@@ -155,85 +182,105 @@ void main() {
     float n = sb.z;
     float isAct = sb.y;
     float ang = atan(d.y, d.x);
-    vec3 tint = stormTint(sb.x);
-    // vortex skirt outside the lanes: spiral arms + collar
+    float mask = sb.w;
+    float outerDir = laneDir(mask, n - 1.0);
+    vec3 tint = laneTint(outerDir, n - 1.0, n, sb.x);
+    // vortex skirt outside the lanes: spiral arms dragged around by the outer lane
     float k = r / Rv;
     float skirt = smoothstep(1.45, 0.75, k);
-    float arms = sin(2.0 * ang + s.w * log(r + 0.6) * 4.0 - s.w * T * 0.5 + sb.x * 6.0);
-    col = mix(col, col * 0.5 + tint * 0.55, skirt * 0.45);
+    float arms = sin(2.0 * ang - outerDir * log(r + 0.6) * 4.0 - outerDir * T * 0.5 + sb.x * 6.0);
+    col = mix(col, col * 0.55 + tint * 0.5, skirt * 0.4);
     col *= 1.0 + skirt * 0.12 * arms;
 
-    // ---- lanes
-    float bn = noise(d * 0.9 + sb.x * 13.0) * 0.16;   // turbulent lane boundaries
-    float fl = (r - uR0) / uSp + bn;
-    float lk = clamp(floor(fl + 0.5), 0.0, n - 1.0);
-    float inLanes = smoothstep(-0.75, -0.45, fl) * (1.0 - smoothstep(n - 0.55, n - 0.25, fl));
-    if (inLanes > 0.001) {
-      int li = int(lk);
-      float ph = 0.0;
-      int base = i * ${MAXL};
-      for (int q = 0; q < ${MAXL}; q++) { if (q == li) ph = uPhase[base + q]; }
-      float rk = uR0 + lk * uSp;
-      float Pk = max(3.0, floor(6.2831853 * rk / 2.6));
-      float u = fract((ang - ph) / 6.2831853) * Pk;
-      float v = (r - rk) / 0.3 + lk * 7.31 + sb.x * 3.0;
-      float st = pfbm(vec2(u, v), Pk);                                  // broad tangential streaks
-      float rid = 1.0 - abs(pnoise(vec2(u * 3.0, v * 1.6 + 3.0), Pk * 3.0) * 2.0);
-      rid = pow(max(rid, 0.0), 5.0);                                     // thin bright filaments
-      float dk = pnoise(vec2(u * 1.5 + 11.0, v * 0.8), Pk * 1.5);      // darker knots
-      float streak = clamp(0.55 + st * 1.5 + rid * 0.55 - max(dk, 0.0) * 0.6, 0.0, 1.6);
-      // lane palette: alternate lighter / deeper bands, graded outward
-      float alt = mod(lk, 2.0);
-      vec3 cream = vec3(0.98, 0.93, 0.84);
-      vec3 deep = mix(tint, vec3(0.62, 0.36, 0.22), 0.4) * 0.6;
-      vec3 lt = mix(mix(tint, cream, 0.5), deep, alt);
-      lt *= 0.88 + 0.2 * (lk / max(1.0, n - 1.0));
-      vec3 lane = lt * (0.35 + 0.8 * streak);
-      lane = mix(lane, col * lt * 1.5, 0.25);                            // keep some deck texture
-      // thin darker shear line between lanes
-      float g = fract(fl + 0.5);
-      float bd = min(g, 1.0 - g) * uSp;
-      lane *= 1.0 - 0.5 * exp(-pow(bd / 0.09, 2.0));
-      if (isAct > 0.5) {
-        float warn = 0.0;
-        for (int q = 0; q < ${MAXL}; q++) { if (q == li) warn = uWarn[q]; }
-        float hi = 1.0 - step(0.5, abs(lk - uHi));
-        float lum = dot(lane, vec3(0.3, 0.55, 0.15));
-        lane = mix(lane, mix(vec3(lum), lane, 1.35) * 1.22, hi * 0.8);
-        float fl2 = 0.5 + 0.5 * sin(uFlick);
-        lane = mix(lane, vec3(1.0, 0.62, 0.2) * (0.6 + 0.6 * streak), warn * (0.25 + 0.4 * fl2));
-        lane *= 1.0 + 0.07 * uPulse;
+    // ---- lanes: soft bands whose edges roll up into billows
+    vec2 wq = d * 0.85 + sb.x * 13.0;
+    float tw = noise(wq + vec2(T * 0.25, 0.0)) * 0.2 + noise(wq * 2.9 - vec2(0.0, T * 0.2)) * 0.08;
+    float fl0 = (r - uR0) / uSp;
+    float flw = fl0 + tw;
+    if (flw > -1.2 && flw < n) {
+      float lo = floor(flw);
+      float B = lo + 0.5;                                   // nearest boundary (between lo and lo+1)
+      float loC = clamp(lo, 0.0, n - 1.0), hiC = clamp(lo + 1.0, 0.0, n - 1.0);
+      float dLo = lo < 0.0 ? 0.0 : laneDir(mask, loC);
+      float dHi = lo + 1.0 > n - 1.0 ? 0.0 : laneDir(mask, hiC);
+      int bi = int(clamp(lo + 1.0, 0.0, 11.0));
+      float phB = bndPhase(i, bi);
+      float rB = max(0.8, uR0 + B * uSp);
+      float NB = max(3.0, floor(6.2831853 * rB / 2.5));
+      float cellA = 6.2831853 / NB;
+      float aa = ang - phB;
+      float ci = floor(aa / cellA);
+      float hh = h11(mod(ci, NB) + B * 7.7 + sb.x * 31.0);
+      float tc = aa / cellA - ci - 0.5;                     // -0.5..0.5 within the billow cell
+      float du = (tc - (hh - 0.5) * 0.3) * cellA * rB;
+      float win = smoothstep(0.5, 0.3, abs(tc));            // no rotation at cell edges: seamless
+      float dv = (flw - B) * uSp;
+      // counter-flowing neighbours roll up into big Kelvin-Helmholtz billows;
+      // co-flowing neighbours (and the eye / deck edges) only feather.
+      float shear = 0.5 * (dHi - dLo);
+      float S = abs(shear) > 0.5 ? 2.0 * sign(shear) : (hh > 0.5 ? 0.6 : -0.6);
+      if (lo < 0.0 || lo + 1.0 > n - 1.0) S *= 0.6;
+      S *= 0.25 + 1.1 * hh * hh;
+      float rc = 0.38 + 0.22 * hh;
+      float rot2 = S * win * exp(-(du * du + dv * dv) / (rc * rc));
+      float cs = cos(rot2), sn = sin(rot2);
+      vec2 qv = vec2(cs * du - sn * dv, sn * du + cs * dv);
+      float angW = ang + (qv.x - du) / rB;
+      float rW = r + (qv.y - dv);
+      // fine wisps along the edge
+      float wisp = noise(vec2(qv.x * 1.6 + hh * 9.0, qv.y * 3.0) + T * 0.15) * 0.16;
+      float edge = (lo < 0.0 || lo + 1.0 > n - 1.0) ? 1.0 : 0.0;
+      wisp *= 1.0 + edge * 1.5;
+      float ew = 0.16 + edge * 0.3;
+      float w = smoothstep(-ew, ew, qv.y + wisp);     // 0 = lower lane, 1 = upper lane
+      vec3 cLo, cHi;
+      float pulseK = uPulse * (isAct > 0.5 ? 0.3 : 0.1);
+      if (lo >= 0.0) {
+        cLo = laneCloud(laneTint(dLo, loC, n, sb.x), angW, rW, lanePhase(i, int(loC)), loC, sb.x * 3.0);
+        if (isAct > 0.5 && abs(loC - uHi) < 0.5) cLo = mix(vec3(dot(cLo, vec3(0.3, 0.55, 0.15))), cLo, 1.3) * 1.2;
+      } else {
+        cLo = vec3(0.0);                                    // the eye (filled in below)
       }
-      col = mix(col, lane, inLanes * 0.92);
+      if (lo + 1.0 <= n - 1.0) {
+        cHi = laneCloud(laneTint(dHi, hiC, n, sb.x), angW, rW, lanePhase(i, int(hiC)), hiC, sb.x * 3.0);
+        if (isAct > 0.5 && abs(hiC - uHi) < 0.5) cHi = mix(vec3(dot(cHi, vec3(0.3, 0.55, 0.15))), cHi, 1.3) * 1.2;
+      } else {
+        cHi = col;                                          // outside: the deck
+      }
+      // a touch of the deck's own texture keeps the lanes cloud-like; the beat pulses them
+      float deckTex = 0.75 + 0.5 * dot(col, vec3(0.33));
+      if (lo >= 0.0) cLo = mix(cLo, cLo * deckTex, 0.25) * (1.0 + pulseK);
+      if (lo + 1.0 <= n - 1.0) cHi = mix(cHi, cHi * deckTex, 0.25) * (1.0 + pulseK);
+      if (lo < 0.0) cLo = mix(cHi * 0.3, vec3(0.08, 0.05, 0.04), 0.6);
+      vec3 lane = mix(cLo, cHi, w);
+      // co-flowing neighbours: a soft feathered trough of thinner cloud between them
+      if (edge < 0.5 && abs(shear) < 0.5) lane *= 1.0 - 0.22 * exp(-pow((qv.y + wisp * 0.6) / 0.22, 2.0));
+      float inL = smoothstep(-1.1, -0.6, flw);
+      col = mix(col, lane, inL);
     }
     // ---- launch orbit band (faint)
     float dO = r - rO;
-    float ob = exp(-pow(dO / (uSp * 0.32), 2.0));
+    float ob = exp(-pow(dO / (uSp * 0.35), 2.0));
     if (ob > 0.01) {
-      float ph = 0.0;
-      int base = i * ${MAXL};
-      for (int q = 0; q < ${MAXL}; q++) { if (float(q) == n) ph = uPhase[base + q]; }
+      float ph = lanePhase(i, int(n));
       float Pk = max(4.0, floor(6.2831853 * rO / 1.9));
       float u = fract((ang - ph) / 6.2831853) * Pk;
       float st = pfbm(vec2(u, dO / 0.42 + 40.0), Pk);
-      vec3 oc = mix(tint, vec3(0.9, 0.97, 1.0), 0.6) * (0.6 + 0.8 * st);
-      float amt = (0.22 + 0.45 * uOrbit * isAct) * ob;
+      vec3 oc = mix(tint, vec3(0.92, 0.95, 1.0), 0.55) * (0.65 + 0.7 * st);
+      float amt = (0.03 + 0.45 * uOrbit * isAct) * ob;
       col = mix(col, oc, amt);
     }
     // eye
     float eye = smoothstep(uR0 * 0.62, uR0 * 0.05, r);
     col = mix(col, vec3(0.08, 0.05, 0.04), eye * 0.8);
-    col += tint * exp(-pow((r - uR0 * 0.55) / 0.25, 2.0)) * 0.15;
-    // collar just outside the orbit
-    col *= 1.0 - 0.22 * exp(-pow((r - rO - 0.9) / 0.4, 2.0));
-    // jump target highlight
-    if (i == uTarget) col += vec3(0.35, 0.9, 0.6) * exp(-pow((r - rO - 0.9) / 0.35, 2.0)) * uTargetAmt;
   }
 
   // atmospheric haze with distance from the camera
   float dist = length(p - uEye);
+  float lum = dot(col, vec3(0.3, 0.55, 0.15));
+  col = mix(col, vec3(lum) * vec3(0.8, 0.82, 0.9), uSag * 0.55) * (1.0 - 0.25 * uSag);
   col = mix(col, uHaze, smoothstep(uFadeNear, uFadeFar, dist));
-  gl_FragColor = vec4(toLin(col) * 0.74, 1.0);
+  gl_FragColor = vec4(toLin(max(col, vec3(0.0))) * 0.74, 1.0);
 }
 `;
 
@@ -262,13 +309,11 @@ export function createClouds() {
     uCount: { value: 0 },
     uStormA: { value: Array.from({ length: MAX_STORMS }, () => new THREE.Vector4()) },
     uStormB: { value: Array.from({ length: MAX_STORMS }, () => new THREE.Vector4()) },
-    uPhase: { value: new Array(MAX_STORMS * MAXL).fill(0) },
-    uWarn: { value: new Array(MAXL).fill(0) },
+    uPhase: { value: Array.from({ length: MAX_STORMS * 3 }, () => new THREE.Vector4()) },
+    uBPhase: { value: Array.from({ length: MAX_STORMS * 3 }, () => new THREE.Vector4()) },
     uHi: { value: -1 },
     uOrbit: { value: 0 },
-    uTarget: { value: -1 },
-    uTargetAmt: { value: 0 },
-    uFlick: { value: 0 },
+    uSag: { value: 0 },
     uR0: { value: CFG.ringR0 },
     uSp: { value: CFG.ringSpacing },
     uGap: { value: CFG.orbitGap },
@@ -291,10 +336,11 @@ export function createClouds() {
   scene.add(sky);
   scene.add(mesh);
 
-  /**
-   * storms: [{cx, cy, outerR, spin, hue, active, n, dirMask, phases[]}]
-   */
-  function update({ time, pulse, eyeX, eyeY, camPos, size, fadeNear, fadeFar, storms, warn, hi, orbit, target, targetAmt, flick }) {
+  const pack = (arr, i, src) => {
+    for (let q = 0; q < 3; q++) arr[i * 3 + q].set(src[q * 4] || 0, src[q * 4 + 1] || 0, src[q * 4 + 2] || 0, src[q * 4 + 3] || 0);
+  };
+  /** storms: [{cx, cy, outerR, spin, hue, active, n, dirMask, phases[], bphases[]}] (nearest first) */
+  function update({ time, pulse, eyeX, eyeY, camPos, size, fadeNear, fadeFar, storms, hi, orbit, sag }) {
     uniforms.uTime.value = time;
     uniforms.uPulse.value = pulse;
     uniforms.uEye.value.set(eyeX, eyeY);
@@ -306,20 +352,16 @@ export function createClouds() {
     sky.scale.setScalar(10);
     const n = Math.min(MAX_STORMS, storms.length);
     uniforms.uCount.value = n;
-    let tgt = -1;
     for (let i = 0; i < n; i++) {
       const s = storms[i];
       uniforms.uStormA.value[i].set(s.cx, s.cy, s.outerR, s.spin);
       uniforms.uStormB.value[i].set(s.hue, s.active ? 1 : 0, s.n, s.dirMask);
-      for (let q = 0; q < MAXL; q++) uniforms.uPhase.value[i * MAXL + q] = s.phases[q] || 0;
-      if (s.id === target) tgt = i;
+      pack(uniforms.uPhase.value, i, s.phases);
+      pack(uniforms.uBPhase.value, i, s.bphases);
     }
-    for (let q = 0; q < MAXL; q++) uniforms.uWarn.value[q] = warn[q] || 0;
     uniforms.uHi.value = hi;
     uniforms.uOrbit.value = orbit;
-    uniforms.uTarget.value = tgt;
-    uniforms.uTargetAmt.value = targetAmt;
-    uniforms.uFlick.value = flick;
+    uniforms.uSag.value = sag || 0;
   }
   return { scene, mesh, uniforms, update };
 }

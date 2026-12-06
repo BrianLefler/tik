@@ -58,9 +58,6 @@ export class HUD {
           break;
         case 'jumpEnter': this.tut.jumpHint = true; break;
         case 'launch': this.tut.jumped = true; break;
-        case 'reverseWarn':
-          if (e.storm === sim.activeId) this.popup('CURRENT REVERSING', 'info', window.innerWidth / 2, window.innerHeight * 0.2);
-          break;
         case 'death': {
           const t = { blowfish: ['BLOWN UP', 'An armed blowfish. Red means death.'], predator: ['DEVOURED', 'A bigger shark. Red means death.'], starved: ['STARVED', 'Keep eating — the meter drains slowly.'] }[e.cause] || ['LOST', ''];
           this.el.deadTitle.textContent = t[0];
