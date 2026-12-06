@@ -30,11 +30,15 @@ control, and a change is only clean **on the beat**.
 | Swim inward one stream | ↓ / S (also ← / A in orbit and fixed view) | orbit / fixed view: tap the bottom half |
 | Forward view (default): move to the lane on that side of the screen (the eye's side = inward) | ← / A, → / D | tap the left / right half |
 | Cycle camera (forward / orbit / fixed) | C | CAM button |
-| Settings (camera, off-beat moves, game speed, launch-prep speed, audio offset) | Esc | ⚙ button |
+| Settings (camera, off-beat moves, beat window, game speed, launch-prep speed, tempo rise, audio offset, timing) | Esc | ⚙ button |
 | Mute | M | SOUND button |
 | Next song | N | — |
 | Audio offset ±10 ms (if the beat feels late, e.g. Bluetooth) | [ / ] | — |
 
+- A press counts as **on the beat** within the **beat window**: by default ±34% of a beat each side
+  (at 84 BPM that is ±243 ms), never tighter than ±90 ms. The **Beat window** setting runs from ±10% to
+  ±50% (50% = every press counts) and shows the window in ms at the current tempo. The inner 40% of the
+  window is a **perfect** (a stronger surge).
 - An **on-beat** move glides you quickly to the next stream and builds your combo. What an **off-beat**
   move does is a setting (**Off-beat moves**):
   - **Slow** (default): the move still happens, but slowly. The shark labours across for two whole beats
@@ -144,6 +148,7 @@ scale step down (phones start one step down), and step back up when there is hea
 - `?prep=X` sets an extra movement multiplier that applies only in jump view, from 1 to 3. Default 1.
 - `?offbeat=slow|flounder` sets what an off-beat move does (see above). Default `slow`.
 - `?rise=X` sets the tempo rise in % per beat, 0 to 1.5. Default 0.5.
+- `?window=X` sets the beat window in % of a beat each side, 10 to 50. Default 34.
 - `?track=N` pins song N (1–7, in the order of `src/songs.js`); automatic song changes stop. N still skips.
 
 Settings changed in the panel take effect immediately and are saved in localStorage (`tik.*` keys).

@@ -87,6 +87,9 @@
     <div class="row-label">Launch-prep speed <span id="val-prep">1×</span></div>
     <input type="range" id="rng-prep" min="1" max="3" step="0.25" value="1" />
     <div class="row-hint">Extra movement speed while lining up a leap (jump view).</div>
+    <div class="row-label">Beat window <span id="val-window">±34%</span></div>
+    <input type="range" id="rng-window" min="10" max="50" step="2" value="34" />
+    <div class="row-hint">How far from the beat a press still counts, each side, as a share of the beat (never tighter than ±90 ms). 50% = every press counts. Perfect is the inner 40% of the window.</div>
     <div class="row-label">Tempo rise <span id="val-rise">0.5% / beat</span></div>
     <input type="range" id="rng-rise" min="0" max="1.5" step="0.05" value="0.5" />
     <div class="row-hint">How fast the tempo climbs while you play cleanly (capped at 170 BPM). 0 keeps it steady.</div>

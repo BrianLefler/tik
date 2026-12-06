@@ -61,11 +61,21 @@ test('(a) on-beat moves change streams; in flounder mode off-beat moves flounder
   assert.equal(sim.bpm, CFG.baseBpm);
 });
 
-test('timing window respects the 90ms minimum at high tempo', () => {
+test('beat window: default +/-34%, a setting from 10% to 50%, never tighter than 90 ms', () => {
   const { sim } = arena({ n: 4, ring: 1 });
-  sim.bpm = 170; // 0.22 beats would be only 78ms here
-  const w = sim.windowBeats();
-  assert.ok(Math.abs(w - (0.09 * 170) / 60) < 1e-9);
+  assert.equal(CFG.windowBeats, 0.34);
+  sim.bpm = 120;
+  assert.equal(sim.windowBeats(), 0.34);
+  sim.windowFrac = 0.12;
+  sim.bpm = 170; // 0.12 beats would be only 42 ms here
+  assert.ok(Math.abs(sim.windowBeats() - (0.09 * 170) / 60) < 1e-9);
+  sim.windowFrac = 0.5;
+  assert.ok(sim.judge(7.49).ok && sim.judge(7.51).ok, 'at 50% every press counts');
+  sim.windowFrac = 0.34; sim.bpm = 120;
+  const j = sim.judge(3 + 0.34 * 0.39);
+  assert.equal(j.grade, 'perfect', 'perfect is the inner 40%');
+  assert.equal(sim.judge(3 + 0.3).grade, 'good');
+  assert.equal(sim.judge(3 + 0.36).grade, 'miss');
 });
 
 test('tempo rises 0.5% per beat by default, follows the setting, and caps', () => {

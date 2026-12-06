@@ -73,6 +73,7 @@ const settings = {
   speed: num(params.get('speed') ?? store.get('speed'), 0.5, 4, 2),
   prep: num(params.get('prep') ?? store.get('prep'), 1, 3, 1),
   rise: num(params.get('rise') ?? store.get('rise'), 0, 1.5, 0.5), // tempo rise, % per beat
+  window: num(params.get('window') ?? store.get('window'), 10, 50, 34), // beat window, % of a beat each side
   offbeat: ['slow', 'flounder'].includes(params.get('offbeat')) ? params.get('offbeat')
     : ['slow', 'flounder'].includes(store.get('offbeat')) ? store.get('offbeat') : 'slow',
 };
@@ -87,12 +88,16 @@ for (const b of segOff) {
 const rngSpeed = document.getElementById('rng-speed');
 const rngPrep = document.getElementById('rng-prep');
 const rngRise = document.getElementById('rng-rise');
+const rngWin = document.getElementById('rng-window');
 const rngLat = document.getElementById('rng-latency');
 function applySettings() {
   sim.speedScale = settings.speed;
   sim.prepScale = settings.prep;
   sim.offbeatMode = settings.offbeat;
   sim.rise = settings.rise / 100;
+  sim.windowFrac = settings.window / 100;
+  rngWin.value = settings.window;
+  showWindow();
   for (const b of segOff) b.classList.toggle('on', b.dataset.offbeat === settings.offbeat);
   document.getElementById('hint-offbeat').textContent = OFFBEAT_HINT[settings.offbeat];
   rngSpeed.value = settings.speed; rngPrep.value = settings.prep;
@@ -103,10 +108,17 @@ function applySettings() {
 }
 rngSpeed.addEventListener('input', () => { settings.speed = num(rngSpeed.value, 0.5, 4, 2); store.set('speed', settings.speed); applySettings(); });
 rngPrep.addEventListener('input', () => { settings.prep = num(rngPrep.value, 1, 3, 1); store.set('prep', settings.prep); applySettings(); });
+/** the beat window in % and, at the current tempo, in ms (with the 90 ms floor) */
+function showWindow() {
+  const ms = Math.round(sim.windowBeats() * 60000 / sim.effBpm);
+  document.getElementById('val-window').textContent = `±${settings.window}% · ±${ms} ms at ${Math.round(sim.effBpm)} BPM`;
+}
+rngWin.addEventListener('input', () => { settings.window = num(rngWin.value, 10, 50, 34); store.set('window', settings.window); applySettings(); });
 rngRise.addEventListener('input', () => { settings.rise = num(rngRise.value, 0, 1.5, 0.5); store.set('rise', settings.rise); applySettings(); });
-for (const r of [rngSpeed, rngPrep, rngRise, rngLat]) r.addEventListener('change', () => r.blur());
+for (const r of [rngSpeed, rngPrep, rngRise, rngWin, rngLat]) r.addEventListener('change', () => r.blur());
 const settingsEl = document.getElementById('settings');
-function showSettings(v) { settingsEl.classList.toggle('hidden', !v); }
+setInterval(() => { if (!settingsEl.classList.contains('hidden')) showWindow(); }, 500); // the tempo moves
+function showSettings(v) { settingsEl.classList.toggle('hidden', !v); if (v) showWindow(); }
 for (const id of ['btn-settings', 'btn-settings-title']) {
   document.getElementById(id).addEventListener('pointerdown', (e) => { e.stopPropagation(); showSettings(true); });
 }
@@ -169,7 +181,7 @@ function start() {
 }
 
 function newRun() {
-  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat, rise: settings.rise / 100 });
+  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat, rise: settings.rise / 100, window: settings.window / 100 });
   bot = opt.autoplay ? new Bot() : null;
   renderer.clearModels();
   renderer.cam.init = false;

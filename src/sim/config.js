@@ -12,7 +12,7 @@ export const CFG = {
   windupBeats: 2,            // 'slow' mode: an off-beat launch leaves after a two-beat wind-up
 
   // rhythm judgement
-  windowBeats: 0.22,         // +/- fraction of a beat
+  windowBeats: 0.34,         // default +/- fraction of a beat (a setting: 0.10 .. 0.50; 0.5 = all on-beat)
   windowMinSec: 0.09,        // never tighter than +/- 90 ms
   perfectFrac: 0.4,          // inner 40% of the window = PERFECT
 

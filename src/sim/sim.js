@@ -117,10 +117,11 @@ export function makeShark(role, ring, angle, size) {
 }
 
 export class Sim {
-  constructor({ seed = 1, beat = 0, speedScale = CFG.defaultSpeedScale, prepScale = CFG.defaultPrepScale, offbeatMode = CFG.offbeatMode, rise = CFG.creepPerBeat } = {}) {
+  constructor({ seed = 1, beat = 0, speedScale = CFG.defaultSpeedScale, prepScale = CFG.defaultPrepScale, offbeatMode = CFG.offbeatMode, rise = CFG.creepPerBeat, window = CFG.windowBeats } = {}) {
     this.seed = seed >>> 0;
     this.offbeatMode = offbeatMode; // 'slow' | 'flounder': what an off-beat move does
     this.rise = rise;               // tempo creep per clean beat (fraction, e.g. 0.005 = +0.5%)
+    this.windowFrac = window;       // beat window: +/- this fraction of a beat counts as on the beat
     this.speedScale = speedScale; // global movement multiplier (not the tempo)
     this.prepScale = prepScale;   // extra movement multiplier while in jump view
     this.beat = beat;       // monotonic world beat clock (never reset)
@@ -290,7 +291,8 @@ export class Sim {
 
   // ---------------------------------------------------------------- rhythm
   windowBeats() {
-    return Math.max(CFG.windowBeats, (CFG.windowMinSec * this.effBpm) / 60);
+    // never tighter than the ms floor; 0.5 means every press is on the beat
+    return Math.min(0.5, Math.max(this.windowFrac, (CFG.windowMinSec * this.effBpm) / 60));
   }
   judge(beatTime) {
     const nearest = Math.round(beatTime);
