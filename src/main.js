@@ -51,17 +51,17 @@ let lastBeat = 0;
 let lastFrame = performance.now();
 
 // ---------------------------------------------------------------- settings
-const CAMS = ['orbit', 'fixed', 'forward'];
+const CAMS = ['forward', 'orbit', 'fixed'];
 const camBtns = [document.getElementById('btn-cam'), document.getElementById('btn-cam-title')];
 const segCam = [...document.querySelectorAll('#seg-cam [data-cam]')];
 function setCam(mode) {
-  if (!CAMS.includes(mode)) mode = 'orbit';
+  if (!CAMS.includes(mode)) mode = 'forward';
   renderer.camMode = mode;
-  store.set('cam', mode);
+  store.set('camera', mode); // new key: forward became the default in round 4
   for (const b of camBtns) b.textContent = 'CAM: ' + mode.toUpperCase();
   for (const b of segCam) b.classList.toggle('on', b.dataset.cam === mode);
 }
-setCam(opt.cam || store.get('cam') || 'orbit');
+setCam(opt.cam || store.get('camera') || 'forward');
 const toggleCam = () => setCam(CAMS[(CAMS.indexOf(renderer.camMode) + 1) % CAMS.length]);
 for (const b of camBtns) b.addEventListener('pointerdown', (e) => { e.stopPropagation(); toggleCam(); });
 for (const b of segCam) b.addEventListener('pointerdown', (e) => { e.stopPropagation(); setCam(b.dataset.cam); });

@@ -103,7 +103,7 @@ export class Renderer {
     this.buildTrajectory();
 
     // camera state
-    this.camMode = 'orbit';
+    this.camMode = 'forward';
     this.cam = { yaw: Math.PI / 2, dist: 18, fx: 0, fy: 0, tilt: 0.55, init: false };
     this.time = 0;
     this.flowTime = 0;
@@ -293,8 +293,9 @@ export class Renderer {
     this.clouds.update({
       time: this.flowTime, pulse,
       eyeX: fwd ? c.ex : c.fx, eyeY: fwd ? c.ey : c.fy, camPos: this.camera.position,
-      size: fwd ? 900 : Math.max(80, c.dist * 8),
-      fadeNear: fwd ? 30 + 40 * this.jumpFx : c.dist * 1.1, fadeFar: fwd ? 170 + 120 * this.jumpFx : c.dist * 2.8,
+      size: fwd ? 1400 : Math.max(80, c.dist * 8),
+      fadeNear: fwd ? 40 + this.camera.position.y * 0.9 : c.dist * 1.1,
+      fadeFar: fwd ? 220 + this.camera.position.y * 2.2 : c.dist * 2.8,
       storms, hi, orbit: this.orbitVis, sag: this.flounderFx,
     });
 
@@ -500,41 +501,61 @@ export class Renderer {
     this.cam.ex = this.camera.position.x; this.cam.ey = -this.camera.position.z;
   }
 
-  /** chase camera behind and above the shark, looking along its travel toward the horizon */
+  /**
+   * Chase camera behind and above the shark, looking along its travel toward
+   * the horizon. In a storm it leans toward the eye so the lanes beside you stay
+   * readable, and it rises with storm size. Jump view climbs to a high, map-like
+   * vantage (still heading-up) so every candidate storm ahead is in view.
+   */
   updateForwardCamera(sim, dt) {
     const p = sim.player;
+    const storm = sim.activeStorm;
     const e = this.pEntry || { yaw: 0 };
-    let heading = e.yaw;
-    if (p.mode === 'flight') heading = Math.atan2(p.hy, p.hx);
-    const jv = sim.inJumpView;
     const flight = p.mode === 'flight';
-    // [back, height, ahead]
-    const want = jv ? [18, 21, 34] : flight ? [11, 8, 30] : [7.5, 6.0, 12];
+    const jv = sim.inJumpView;
+    let heading = flight ? Math.atan2(p.hy, p.hx) : e.yaw;
+    // [back, height, ahead, lean toward the eye 0..1, fov]
+    const R = storm.outerR;
+    let want;
+    if (jv) want = [8, 128, 46, 0, 54];
+    else if (flight) want = [16, 22, 44, 0, 58];
+    else want = [6.5 + 0.28 * R, 7 + 0.62 * R, 9 + 0.5 * R, 0.42, 56];
     let f = this.fwd;
-    if (!f) f = this.fwd = { yaw: heading, back: want[0], hgt: want[1], ahead: want[2], x: p.x, y: p.y };
-    const kYaw = 1 - Math.exp(-dt * (flight ? 3 : 2.6));
+    if (!f) f = this.fwd = { yaw: heading, back: want[0], hgt: want[1], ahead: want[2], lean: want[3], x: p.x, y: p.y };
+    // the camera eases up into jump view and back down on cancel / landing
+    const up = want[1] > f.hgt;
+    const kz = 1 - Math.exp(-dt * (jv ? (up ? 1.6 : 2.2) : up ? 2 : 1.3));
+    f.back += (want[0] - f.back) * kz; f.hgt += (want[1] - f.hgt) * kz;
+    f.ahead += (want[2] - f.ahead) * kz; f.lean += (want[3] - f.lean) * kz;
+    const kYaw = 1 - Math.exp(-dt * (flight ? 3 : jv ? 4 : 2.4));
     f.yaw += angDiff(f.yaw, heading) * kYaw;
-    const kz = 1 - Math.exp(-dt * 2);
-    f.back += (want[0] - f.back) * kz; f.hgt += (want[1] - f.hgt) * kz; f.ahead += (want[2] - f.ahead) * kz;
     const kp = 1 - Math.exp(-dt * 10);
     f.x += (p.x - f.x) * kp; f.y += (p.y - f.y) * kp;
     const [sx, sy] = this.fx.shakeOffset(this.time);
     const hx = Math.cos(f.yaw), hy = Math.sin(f.yaw);
-    this.camera.position.set(f.x - hx * f.back + sx, f.hgt, -(f.y - hy * f.back + sy));
+    // look-at: ahead along the heading, pulled toward the storm's eye
+    let lx = f.x + hx * f.ahead, ly = f.y + hy * f.ahead;
+    lx += (storm.cx - lx) * f.lean; ly += (storm.cy - ly) * f.lean;
+    const breath = this.breath || 0; // in-world beat: the camera breathes with the kick
+    this.camera.position.set(f.x - hx * f.back + sx, f.hgt * (1 - 0.012 * breath), -(f.y - hy * f.back + sy));
     this.camera.up.set(0, 1, 0);
-    this.camera.lookAt(f.x + hx * f.ahead, 0, -(f.y + hy * f.ahead));
-    this.camera.fov += (58 - this.camera.fov) * Math.min(1, dt * 3);
-    this.camera.far = 1500;
-    this.cam.fx = f.x + hx * f.ahead * 0.6; this.cam.fy = f.y + hy * f.ahead * 0.6; this.cam.dist = 30;
+    this.camera.lookAt(lx, 0, -ly);
+    this.camera.fov += (want[4] - this.camera.fov) * Math.min(1, dt * 3);
+    this.camera.far = 3000;
+    this.cam.fx = (f.x + lx) / 2; this.cam.fy = (f.y + ly) / 2; this.cam.dist = Math.max(30, f.hgt);
   }
 
-  /** +1 = outward, -1 = inward for a screen side (+1 right, -1 left) in forward mode */
+  /**
+   * Forward view: +1 = outward, -1 = inward for a screen side (+1 right, -1 left).
+   * Decided by where the storm's eye is on screen relative to the shark, so the
+   * side with the eye always means "inward".
+   */
   sideToDir(side, sim) {
     const storm = sim.activeStorm, p = sim.player;
-    const v = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion); // screen right in world
-    const rx = p.x - storm.cx, ry = p.y - storm.cy;                                // outward (sim coords)
-    const dot = v.x * rx + -v.z * ry;
-    return (dot >= 0 ? 1 : -1) * side;
+    const [ex] = this.project(storm.cx, storm.cy, 0);
+    const [px] = this.project(p.x, p.y, 0.4);
+    const eyeSide = ex < px ? -1 : 1;
+    return side === eyeSide ? -1 : 1;
   }
 
   updateTopCamera(sim, dt, playing) {

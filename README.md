@@ -28,8 +28,8 @@ control, and a change only works **on the beat**.
 | --- | --- | --- |
 | Swim outward one stream | ↑ / W (also → / D in orbit and fixed view) | tap the top half |
 | Swim inward one stream | ↓ / S (also ← / A in orbit and fixed view) | tap the bottom half |
-| Forward view: move to the lane on that side of the screen | ← / A, → / D | tap the left / right half |
-| Cycle camera (orbit / fixed / forward) | C | CAM button |
+| Forward view: move to the lane on that side of the screen (the eye's side = inward) | ← / A, → / D | tap the left / right half |
+| Cycle camera (forward / orbit / fixed) | C | CAM button |
 | Settings (camera, game speed, launch-prep speed, audio offset) | Esc | ⚙ button |
 | Mute | M | SOUND button |
 | Audio offset ±10 ms (if the beat feels late, e.g. Bluetooth) | [ / ] | — |
@@ -57,9 +57,10 @@ control, and a change only works **on the beat**.
 - `?autoplay=1` lets the built-in bot play with perfect timing. Combine it with `mute=1` to start
   without the title screen.
 - `?mute=1` turns all audio off. The game then runs on a silent clock.
-- `?cam=orbit|fixed|forward` sets the camera mode. `orbit` turns the camera so outward is always up the
-  screen. `fixed` keeps north up and the storm circles on screen. `forward` is a chase camera behind and
-  above the shark, looking along its travel toward the horizon.
+- `?cam=forward|orbit|fixed` sets the camera mode. `forward` (the default) is a chase camera behind and
+  above the shark, looking along its travel toward the horizon and leaning toward the storm's eye; in jump
+  view it climbs to a high, map-like vantage, heading-up, so you can survey every storm ahead. `orbit`
+  turns a top-down camera so outward is always up the screen. `fixed` keeps north up.
 - `?speed=X` sets the game speed: a movement multiplier for everything (you, rivals, blowfish, flights),
   from 0.5 to 4 in steps of 0.25. Default 2. It never changes the tempo.
 - `?prep=X` sets an extra movement multiplier that applies only in jump view, from 1 to 3. Default 1.
