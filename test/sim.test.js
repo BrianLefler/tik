@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Sim, makeFish, makeShark, dirAt, wrap, speedOf, radiusOf, sharkRel } from '../src/sim/sim.js';
+import { Sim, makeFish, makeShark, dirAt, wrap, speedOf, radiusOf, sharkRel, moverXY, ringRadius, angDiff } from '../src/sim/sim.js';
 import { Bot, runBot } from '../src/sim/bot.js';
 import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
@@ -73,7 +73,7 @@ test('tempo rises 0.5% per beat by default, follows the setting, and caps', () =
   const { sim } = arena({ n: 4, ring: 1 });
   sim.step(50);
   assert.ok(Math.abs(sim.bpm - CFG.baseBpm * Math.pow(1.005, 50)) < 1e-6, `bpm ${sim.bpm}`);
-  sim.step(2000);
+  sim.step(150);
   assert.equal(sim.bpm, CFG.maxBpm);
   const flat = new Sim({ seed: 2, rise: 0 });
   flat.step(60);
@@ -104,8 +104,8 @@ test('(b) the bot wins stage one on many seeds in a sensible time', () => {
   }
   secs.sort((a, b) => a - b);
   const median = secs[secs.length >> 1];
-  // a perfect bot should take ~1.5-3.5 minutes; humans roughly double that
-  assert.ok(median > 80 && median < 240, `median ${median}`);
+  // a perfect bot should take ~1-3.5 minutes (the tempo rises fast); humans roughly double that
+  assert.ok(median > 55 && median < 210, `median ${median}`);
 });
 
 test('(c) armed blowfish contact kills and restarts the map', () => {
@@ -145,7 +145,7 @@ test('starvation restarts the map', () => {
   assert.equal(sim.player.cause, 'starved');
 });
 
-test('(d) resting blowfish wake up (with a telegraph) if the player dawdles', () => {
+test('(d) slowfish wake into blowfish (with a telegraph) if the player dawdles', () => {
   const sim = new Sim({ seed: 5 });
   const fish = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest' && !c.noWake);
   const sleepers = sim.activeStorm.state.creatures.filter((c) => c.noWake);
@@ -161,7 +161,7 @@ test('(d) resting blowfish wake up (with a telegraph) if the player dawdles', ()
   assert.ok(seen.has('wakeWarn'));
   assert.ok(seen.has('wake'));
   assert.ok(fish.every((f) => f.state === 'armed' || !f.alive));
-  assert.ok(sleepers.every((f) => f.state === 'rest'), 'safe-lane fish never arm');
+  assert.ok(sleepers.length && sleepers.every((f) => f.state === 'rest' && f.ring === sim.activeStorm.n - 1), 'outer-lane slowfish never wake');
   // woken fish sink away after a while so a storm never stays walled in; gate fish stay
   const gates = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'armed' && c.leaveAt === undefined);
   for (let b = 0; b < 120; b++) { sim.step(1); for (const t of types(sim)) seen.add(t); }
@@ -419,15 +419,18 @@ test('speed sliders: movement scales, the beat does not; no tunnelling at 4x', (
   }
 });
 
-test('blowfish (resting and armed) all drift at the same slow speed', () => {
+test('lowfish all drift at the same slow speed; the outer lane is a refuge with no blowfish', () => {
   const sim = new Sim({ seed: 9 });
   for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
     const s = sim.world.cell(i, j);
     if (!s) continue;
     sim.materialize(s);
     for (const c of s.state.creatures) if (c.kind === 'fish') assert.equal(speedOf(c), CFG.fishSpeed);
-    // a safe lane exists: no armed fish in it
-    assert.ok(!s.state.creatures.some((c) => c.kind === 'fish' && c.state === 'armed' && c.ring === s.state.safe));
+    // the outer lane is the refuge: no blowfish in it, and its slowfish never wake
+    assert.equal(s.state.safe, s.n - 1);
+    const outer = s.state.creatures.filter((c) => c.kind === 'fish' && c.ring === s.n - 1);
+    assert.ok(outer.every((c) => c.state === 'rest' && c.noWake));
+    if (s.n >= 3 && !s.first) assert.ok(s.state.creatures.some((c) => c.kind === 'fish' && c.state === 'armed'), 'gates in the inner lanes');
   }
   assert.ok(CFG.fishSpeed >= 0.07 * CFG.playerSpeed && CFG.fishSpeed <= 0.1 * CFG.playerSpeed);
 });
@@ -463,4 +466,51 @@ test('lowfish and sharks fit their lanes; collision radii follow the drawn size'
   assert.equal(radiusOf(f, 101), CFG.fishArmedRadius);
   assert.ok(CFG.fishArmedRadius > CFG.fishSwellRadius && CFG.fishArmedRadius + CFG.playerRadius < CFG.ringSpacing,
     'a blowfish never reaches you in the neighbouring lane');
+});
+
+test('safe arrival: no death in the first beats after landing, and nothing is moved for you', () => {
+  const N = 6; // beats with no input after landing
+  let arrivals = 0, steered = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    for (let k = 0; k < 6; k++) {
+      const sim = new Sim({ seed });
+      // launch from storms all over the map, at many angles and moments
+      const s0 = sim.world.cell((seed % 7) - 3, ((seed * 3) % 7) - 3) || sim.world.cell(0, 0);
+      sim.enterStorm(s0, s0.n - 1, (k / 6) * Math.PI * 2 + seed * 0.1, true);
+      sim.step((seed % 5) + 0.5);
+      const p = sim.player;
+      if (p.mode === 'dead') continue;
+      p.glide = null; p.ring = s0.n; p.r = ringRadius(s0, s0.n); p.mode = 'jump'; [p.x, p.y] = moverXY(p, s0);
+      sim.step(k * 0.7);
+      sim.drainEvents();
+      sim.launch();
+      const tgt = sim.world.byId(p.flight.targetId);
+      const snap = () => JSON.stringify(tgt.state.creatures.map((c) => [c.id, c.ring, c.angle, c.state]));
+      const atLaunch = snap();
+      let before = null, after = null;
+      const enter = sim.enterStorm.bind(sim);
+      sim.enterStorm = (...a) => { before = snap(); enter(...a); after = snap(); };
+      const evs = [];
+      for (let b = 0; b < 60 && p.mode === 'flight'; b += 0.25) { sim.step(0.25); evs.push(...sim.drainEvents()); }
+      assert.equal(p.mode, 'stream', `seed ${seed}/${k} landed`);
+      assert.equal(before, atLaunch, 'creatures held still while you flew');
+      assert.equal(after, before, 'arrival moved no creature');
+      const ap = evs.find((e) => e.type === 'approach');
+      assert.ok(ap && ap.safe, `seed ${seed}/${k}: a safe spot was found`);
+      if (Math.abs(angDiff(ap.angle, ap.impact)) > 1e-6) steered++;
+      // merged into the outer lane, heading with its flow
+      assert.equal(p.ring, tgt.n - 1);
+      const d = dirAt(tgt, tgt.n - 1);
+      const tx = -Math.sin(p.angle) * d, ty = Math.cos(p.angle) * d;
+      assert.ok(p.hx * tx + p.hy * ty > 0.95, 'the curve ends along the lane flow');
+      arrivals++;
+      sim.hunger = 0.9;
+      for (let b = 0; b < N; b += 0.25) {
+        sim.step(0.25);
+        assert.ok(!sim.drainEvents().some((e) => e.type === 'death'), `seed ${seed}/${k}: death ${b} beats after landing`);
+      }
+    }
+  }
+  assert.ok(arrivals > 200, `${arrivals} arrivals`);
+  assert.ok(steered > 20, 'some arrivals were steered away from the straight-line impact');
 });

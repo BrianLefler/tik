@@ -570,10 +570,14 @@ export class Renderer {
     const e = this.pEntry || (this.pEntry = { px: p.x, py: p.y, yaw: 0 });
     const dx = p.x - e.px, dy = p.y - e.py;
     e.px = p.x; e.py = p.y;
+    const yaw0 = e.yaw;
     if (dx * dx + dy * dy > 1e-8 && dx * dx + dy * dy < 25) {
       const yaw = Math.atan2(dy, dx);
       e.yaw += angDiff(e.yaw, yaw) * Math.min(1, dt * 12);
     }
+    // bank into turns (the final approach curve of a flight, mostly)
+    const yawRate = dt > 0 ? angDiff(yaw0, e.yaw) / dt : 0;
+    e.bank = (e.bank || 0) + (Math.max(-1.3, Math.min(1.3, -yawRate * 0.45)) - (e.bank || 0)) * Math.min(1, dt * 6);
     // a slow (off-beat) move: the shark labours across, rolling and wallowing; a wind-up coils it
     const slow = !!(p.glide && p.glide.slow);
     this.wallow = slow ? Math.min(1, (this.wallow || 0) + dt * 6) : (this.wallow || 0) * Math.exp(-dt * 4);
@@ -589,7 +593,7 @@ export class Renderer {
     m.root.scale.x *= 1 + 0.12 * this.surge;
     groundShadow(m);
     m.root.rotation.y = e.yaw + thrash;
-    const lean = p.glide ? (p.glide.toR > p.glide.fromR ? -1 : 1) * Math.sin(Math.PI * p.glide.t) : 0;
+    const lean = p.glide ? (p.glide.toR > p.glide.fromR ? -1 : 1) * Math.sin(Math.PI * p.glide.t) : p.mode === 'flight' ? e.bank / 0.8 : 0;
     this.animateShark(m, beat, lean * 0.8 + Math.sin(this.time * 4) * 0.5 * this.wallow, p.mode === 'flounder' ? 2.2 : p.windup ? 2.6 : 1 - 0.55 * this.wallow);
     m.body.rotation.z = p.windup ? 0.25 * Math.min(1, p.windup.t * 3) : 0; // nose up, coiling for the leap
     const jumpGlow = p.mode === 'jump' || p.mode === 'flight' ? 1.3 : 1;

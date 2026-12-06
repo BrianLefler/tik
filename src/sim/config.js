@@ -54,6 +54,9 @@ export const CFG = {
   launchRange: 72,           // a straight line must reach a storm within this distance, else the fallback bends it
   aimTolerance: 1.4,         // storm hit radius = outerR + this (flight is a straight line)
   homingTurn: 0.13,          // fallback only: jet-stream bend when a launch misses everything
+  steerDist: 9,              // the final approach (a curve into the safe spot) starts this far out
+  arrivalSafeBeats: 8,       // a safe arrival keeps hostiles clear for this many beats with no input
+  arrivalMargin: 0.6,        // ... by at least this much beyond touching
 
   // death
   deathBeats: 3,

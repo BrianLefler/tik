@@ -44,6 +44,19 @@ export function startGlide(m, storm, toRing, dur = CFG.glideBeats) {
   m.glide = { fromRing: m.glide ? m.glide.toRing : m.ring, toRing, fromR: m.r, toR: ringRadius(storm, toRing), t: 0, dur };
 }
 
+/** cubic Hermite point and tangent: c = {x0, y0, t0x, t0y, x1, y1, t1x, t1y} */
+export function hermite(c, u) {
+  const u2 = u * u, u3 = u2 * u;
+  const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+  const d00 = 6 * u2 - 6 * u, d10 = 3 * u2 - 4 * u + 1, d01 = -6 * u2 + 6 * u, d11 = 3 * u2 - 2 * u;
+  return [
+    h00 * c.x0 + h10 * c.t0x + h01 * c.x1 + h11 * c.t1x,
+    h00 * c.y0 + h10 * c.t0y + h01 * c.y1 + h11 * c.t1y,
+    d00 * c.x0 + d10 * c.t0x + d01 * c.x1 + d11 * c.t1x,
+    d00 * c.y0 + d10 * c.t0y + d01 * c.y1 + d11 * c.t1y,
+  ];
+}
+
 export function moverXY(m, storm) {
   return [storm.cx + m.r * Math.cos(m.angle), storm.cy + m.r * Math.sin(m.angle)];
 }
@@ -150,12 +163,12 @@ export class Sim {
     this.lastMoveBeat = -999;
     this.skipCreep = 0; // beats left without tempo creep (after an off-beat 'slow' move)
     this.player = {
-      mode: 'stream', ring: 1, r: ringRadiusN(1), angle: Math.PI / 2, glide: null,
+      mode: 'stream', ring: 2, r: ringRadiusN(2), angle: Math.PI / 2, glide: null,
       flounder: null, windup: null, deadT: 0, cause: null, x: 0, y: 0, hx: 1, hy: 0, flight: null,
     };
     const first = this.world.cell(0, 0);
     this.activeId = first.id;
-    this.enterStorm(first, 1, Math.PI / 2, true);
+    this.enterStorm(first, first.n - 1, Math.PI / 2, true); // start in the refuge (outer) lane
   }
 
   /** Lane directions of any storm, without materialising its creatures (for distant rendering). */
@@ -171,9 +184,10 @@ export class Sim {
     const n = storm.n;
     const d = storm.first ? 0 : storm.dist; // difficulty 1..
     const streams = drawDirs(rng, storm).map((dir) => ({ dir }));
-    // One "safe lane" per storm never holds an armed blowfish (its resting fish
-    // never wake), so a survivable route always exists.
-    const safe = storm.first ? 1 : irange(rng, 0, n - 1);
+    // The outer lane is every storm's refuge: it never holds a blowfish (its
+    // slowfish never wake), so arrivals land among food, a survivable route
+    // always exists, and the gates live in the inner lanes.
+    const safe = n - 1;
     const creatures = [];
     const free = (ring, a, gap = 1.7) => !creatures.some((c) => c.ring === ring && Math.abs(angDiff(c.angle, a)) * ringRadiusN(ring) < gap);
     const add = (ring, a, state = 'rest') => {
@@ -198,8 +212,8 @@ export class Sim {
       const start = Math.PI / 2;
       const gate = wrap(start + Math.PI);
       add(0, gate, 'armed');
-      add(2, gate, 'armed');
-      add(1, gate + 0.35);                    // pickup in the gap, just past the gate
+      add(1, gate, 'armed');
+      add(2, gate + 0.35);                    // pickup in the gap (the outer lane), just past the gate
       for (let k = 0; k < 6; k++) scatter(k % n, 'rest', start);
     } else {
       // Gates: walls of armed fish across adjacent lanes with at least one gap,
@@ -208,8 +222,10 @@ export class Sim {
       const theta0 = rng() * TAU;
       for (let g = 0; g < gates; g++) {
         const theta = theta0 + ((g + 0.2 + rng() * 0.6) / gates) * TAU;
-        const len = Math.min(n, 2 + irange(rng, 0, Math.min(3, n - 1)));
-        const s0 = irange(rng, 0, n - len);
+        // gates live in the inner lanes (the outer lane is the refuge)
+        const inner = Math.max(1, n - 1);
+        const len = Math.min(inner, 2 + irange(rng, 0, Math.min(3, n - 1)));
+        const s0 = irange(rng, 0, inner - len);
         const gapRing = s0 + irange(rng, 0, len - 1);
         for (let k = s0; k < s0 + len; k++) {
           if (k === gapRing || k === safe) continue;
@@ -268,14 +284,6 @@ export class Sim {
         const t = lo + (hi - lo) * ((idx + rng()) / Math.max(1, resting.length));
         c.wakeAt = Math.round(this.beat + t);
       });
-    }
-    // Arrival grace: shove threats away from the entry point.
-    const dHere = dirAt(storm, Math.min(ring, storm.n - 1), this.beat);
-    for (const c of st.creatures) {
-      if (!isThreat(c) || !c.alive) continue;
-      const arc = angDiff(angle, c.angle) * dHere * p.r; // >0: ahead of us
-      const near = c.ring === ring ? arc > -3 && arc < 12 : Math.abs(c.ring - ring) === 1 && Math.abs(arc) < 5;
-      if (near) { c.angle = wrap(c.angle + Math.PI); [c.x, c.y] = moverXY(c, storm); }
     }
     if (!initial) this.emit('arrive', { storm: storm.id });
   }
@@ -419,9 +427,134 @@ export class Sim {
     const tgt = this.jumpTarget();
     p.mode = 'flight';
     p.hx = tgt.hx; p.hy = tgt.hy;
-    p.flight = { originId: this.activeId, targetId: tgt.storm.id, direct: tgt.direct, t: 0 };
+    p.flight = { originId: this.activeId, targetId: tgt.storm.id, direct: tgt.direct, t: 0, steer: null };
     this.materialize(tgt.storm);
-    this.emit('launch', { target: tgt.storm.id, direct: tgt.direct });
+    // plan the arrival now (refined when the final approach begins)
+    const s = tgt.storm;
+    const impact = this.impactAngle(s, p.x, p.y, p.hx, p.hy);
+    const eta = Math.max(0, Math.hypot(s.cx - p.x, s.cy - p.y) - s.outerR) / (CFG.launchSpeed * this.speedScale);
+    p.flight.plan = this.safeArrival(s, impact, this.beat + eta);
+    if (Math.hypot(s.cx - p.x, s.cy - p.y) <= s.outerR + CFG.steerDist) this.beginApproach(p.flight, s);
+    this.emit('launch', { target: s.id, direct: tgt.direct, arriveAngle: p.flight.plan.angle });
+  }
+
+  /** Where a flight along (hx, hy) from (x, y) would first meet the storm's outer lane (angle). */
+  impactAngle(s, x, y, hx, hy) {
+    const R = ringRadius(s, s.n - 1);
+    const ox = s.cx - x, oy = s.cy - y;
+    const t = ox * hx + oy * hy;
+    const d2 = ox * ox + oy * oy - t * t;
+    // a grazing line meets the lane at its closest approach
+    const th = d2 <= R * R ? t - Math.sqrt(R * R - d2) : t;
+    return Math.atan2(y + hy * th - s.cy, x + hx * th - s.cx);
+  }
+
+  /** Start the final approach: pick the safe spot again and build the merge curve. */
+  beginApproach(f, s) {
+    const p = this.player;
+    const fs = CFG.launchSpeed * this.speedScale;
+    const impact = this.impactAngle(s, p.x, p.y, p.hx, p.hy);
+    const near = Math.hypot(s.cx - p.x, s.cy - p.y) - ringRadius(s, s.n - 1);
+    const plan = this.safeArrival(s, impact, this.beat + (near * 1.3) / fs);
+    f.plan = plan;
+    const R = ringRadius(s, s.n - 1);
+    const d = dirAt(s, s.n - 1, this.beat);
+    const ex = s.cx + R * Math.cos(plan.angle), ey = s.cy + R * Math.sin(plan.angle);
+    const L = Math.hypot(ex - p.x, ey - p.y);
+    const k = Math.max(3, L * 1.1);
+    const c = { x0: p.x, y0: p.y, t0x: p.hx * k, t0y: p.hy * k, x1: ex, y1: ey, t1x: -Math.sin(plan.angle) * d * k, t1y: Math.cos(plan.angle) * d * k, u: 0, angle: plan.angle };
+    let len = 0, [lx, ly] = hermite(c, 0);
+    for (let i = 1; i <= 24; i++) { const [x, y] = hermite(c, i / 24); len += Math.hypot(x - lx, y - ly); lx = x; ly = y; }
+    c.len = Math.max(0.5, len);
+    f.steer = c;
+    this.emit('approach', { storm: s.id, angle: plan.angle, safe: plan.safe, impact });
+  }
+
+  /**
+   * Safe arrival: predict where every hostile (blowfish, predators) will be over
+   * the first beats after landing at `beatArr`, and choose the outer-lane angle
+   * nearest the straight-line `impact` where, with no input, nothing lethal comes
+   * within a comfortable margin of the shark in the outer lane, nor near it in
+   * the lane inside. If no spot is fully safe, the safest one wins.
+   * Pure prediction: no creature is moved.
+   */
+  safeArrival(s, impact, beatArr) {
+    const n = s.n, out = n - 1;
+    const R = ringRadius(s, out);
+    const ss = this.speedScale;
+    const dOut = s.state.streams[out].dir;
+    const wP = (dOut * CFG.playerSpeed * ss) / R;
+    const H = CFG.arrivalSafeBeats, DT = 0.1;
+    const hostiles = [];
+    for (const c of s.state.creatures) {
+      if (!c.alive) continue;
+      if (c.kind === 'fish') {
+        const armAt = c.state === 'armed' ? 0 : c.wakeAt < Infinity ? Math.max(0, Math.ceil(c.wakeAt - 1e-9) - beatArr) : Infinity;
+        if (armAt > H) continue;
+        hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * CFG.fishSpeed * ss) / ringRadiusN(c.ring), from: armAt, rad: CFG.fishArmedRadius, pred: false });
+      } else if (c.role === 'pred') {
+        hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * c.speed * ss) / ringRadiusN(c.ring), from: 0, rad: radiusOf(c), pred: true, sp: c.speed * ss });
+      }
+    }
+    const margin = CFG.arrivalMargin;
+    const Rin = n > 1 ? ringRadiusN(out - 1) : 0;
+    // a predator chases you: besides holding its lane it may work outwards, one
+    // telegraphed lane change at a time, following each lane's flow, possibly late
+    const predPaths = (h) => {
+      const paths = [];
+      for (const delay of [0, 1, 2, 3]) {
+        let ring = h.ring, a = h.a, t = 0;
+        const pts = []; // outer-lane stretches: {from, a0}
+        let next = delay + 0.5;
+        while (t <= H && ring < out) {
+          const tEnd = Math.min(next, H + DT);
+          a += ((s.state.streams[ring].dir * h.sp) / ringRadiusN(ring)) * (tEnd - t);
+          t = tEnd;
+          if (t >= next) { ring++; next += 3.5; }
+        }
+        if (ring === out && t <= H) pts.push({ from: t, a0: a });
+        if (pts.length) paths.push(pts[0]);
+      }
+      return paths;
+    };
+    for (const h of hostiles) if (h.pred && h.ring < out) h.paths = predPaths(h);
+    const score = (theta) => {
+      let first = Infinity, inner = false;
+      for (const h of hostiles) {
+        const rr = CFG.playerRadius + h.rad + margin;
+        for (let t = 0; t <= H + 1e-9; t += DT) {
+          const pa = theta + wP * t;
+          if (t >= h.from) {
+            const ha = h.a + h.w * t;
+            if (h.ring === out) {
+              if (Math.abs(angDiff(pa, ha)) * R < rr) { first = Math.min(first, t); break; }
+            } else if (h.ring === out - 1 && t <= 3 && Math.abs(angDiff(pa, ha)) * Rin < rr + 0.6) inner = true;
+          }
+          let hit = false;
+          if (h.paths) for (const q of h.paths) {
+            if (t < q.from) continue;
+            const ra = q.a0 + ((dOut * h.sp) / R) * (t - q.from);
+            if (Math.abs(angDiff(pa, ra)) * R < rr) { hit = true; break; }
+          }
+          if (hit) { first = Math.min(first, t); break; }
+        }
+      }
+      return { first, inner };
+    };
+    const step = 0.5 / R; // half a unit of arc
+    const maxK = Math.ceil(Math.PI / step);
+    let best = null;
+    for (let k = 0; k <= maxK; k++) {
+      for (const sg of k ? [1, -1] : [1]) {
+        const theta = wrap(impact + sg * k * step);
+        const r = score(theta);
+        const rank = r.first === Infinity ? (r.inner ? 1 : 2) : 0;
+        if (rank === 2) return { angle: theta, safe: true, offset: k * step * R };
+        const val = rank * 1000 + Math.min(r.first, H) - k * step * R * 0.01;
+        if (!best || val > best.val) best = { angle: theta, safe: rank >= 1, offset: k * step * R, val };
+      }
+    }
+    return { angle: best.angle, safe: best.safe, offset: best.offset };
   }
 
   // ---------------------------------------------------------------- stepping
@@ -488,6 +621,23 @@ export class Sim {
         const f = p.flight;
         f.t += dt;
         const tgt = this.world.byId(f.targetId);
+        const fs = CFG.launchSpeed * this.speedScale;
+        if (f.steer) {
+          // final approach: a smooth banked curve that merges into the outer lane
+          // at the chosen safe spot, matching the lane's flow
+          const c = f.steer;
+          c.u = Math.min(1, c.u + (fs * dt) / c.len);
+          const [x, y, tx, ty] = hermite(c, c.u);
+          p.x = x; p.y = y;
+          const tl = Math.hypot(tx, ty) || 1;
+          p.hx = tx / tl; p.hy = ty / tl;
+          if (c.u >= 1) {
+            p.flight = null;
+            this.enterStorm(tgt, tgt.n - 1, c.angle);
+            return; // storm switched; next substep continues
+          }
+          break;
+        }
         if (!f.direct) {
           // Last resort only: a launch whose line misses every storm within range
           // is bent by the jet stream into the nearest storm. Aimed launches fly
@@ -499,18 +649,9 @@ export class Sim {
           const na = cur + Math.max(-turn, Math.min(turn, dd));
           p.hx = Math.cos(na); p.hy = Math.sin(na);
         }
-        const fs = CFG.launchSpeed * this.speedScale;
         p.x += p.hx * fs * dt;
         p.y += p.hy * fs * dt;
-        // arrive at any storm other than the origin
-        for (const s of this.world.stormsNear(p.x, p.y, CFG.aimTolerance + 2)) {
-          if (s.id === f.originId) continue;
-          if (Math.hypot(s.cx - p.x, s.cy - p.y) <= s.outerR + CFG.aimTolerance) {
-            p.flight = null;
-            this.enterStorm(s, s.n - 1, Math.atan2(p.y - s.cy, p.x - s.cx));
-            return; // storm switched; next substep continues
-          }
-        }
+        if (Math.hypot(tgt.cx - p.x, tgt.cy - p.y) <= tgt.outerR + CFG.steerDist) this.beginApproach(f, tgt);
         break;
       }
       case 'dead':

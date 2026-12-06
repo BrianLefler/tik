@@ -69,13 +69,21 @@ control, and a change is only clean **on the beat**.
   inward to cancel. Storms are forgiving to hit; only if your line misses everything within range does
   the jet stream bend you into the nearest storm. Flights take roughly 4 to 12 beats. The tempo never
   changes for jumps.
+- **Safe arrival.** Nothing is moved out of your way. When you launch (and again as the final approach
+  begins) the game predicts where every blowfish and predator in the target storm will be over the first
+  eight beats after you land, including predators cutting outwards to chase you, and picks the outer-lane
+  spot nearest your straight-line impact point where, with no input, nothing lethal comes within a
+  comfortable margin of you, and the lane inside is clear near you too. If no spot is fully safe it takes
+  the safest. In the last part of the flight the shark steers a smooth, banked curve into that spot and
+  merges into the outer lane along its flow.
 - **No UI in the playfield.** The beat lives in the world: on every kick the lanes swell and a ripple
   runs out from the eye, the shark's seams flash and its tail whips, creatures bob, and the camera
   breathes. A good move surges the shark forward with a burst of vapour (bigger for a perfect); a bad one
   sputters sparks and the whole world sags in speed and colour. Hints sit small at the bottom-left edge.
 - Lowfish drift slowly. Slowfish you leave too long wake into blowfish, which sink out of the storm a
-  little later (you lose the meal). Armed ones form gates and walls with gaps. Every storm has one
-  lane that never arms, and arriving creatures are shoved away from your landing point.
+  little later (you lose the meal). Blowfish form gates and walls with gaps in the inner lanes. The
+  **outer lane is every storm's refuge**: it never holds a blowfish and its slowfish never wake, so you
+  always land among food (rival sharks still roam there). A new run starts in the first storm's outer lane.
 - The tempo rises the longer you play cleanly: by default +0.5% per beat (from 84 BPM it passes 100
   in about 35 beats and reaches the 170 BPM cap in about 140). **Tempo rise** in the settings sets it
   from 0 (steady) to 1.5% per beat. Dying starts the tempo over.
@@ -159,7 +167,9 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 - jump view, cancelling and launching. Every launch must land in another storm (straight line, or the
   fallback bend), and the tempo stays put.
 - the speed sliders: angular speed scales linearly, and there is no tunnelling at 4×
-- lowfish speed, collision radii that follow the drawn size, the never-armed safe lane and safe arrivals
+- lowfish speed, collision radii that follow the drawn size, the outer-lane refuge
+- safe arrival: across 40 seeds and many launch angles, no death in the first 6 beats after landing with
+  no input; no creature is moved by an arrival; the approach curve ends in the outer lane along its flow
 - juvenile chases and predator evasion
 - the soundtrack data (`test/songs.test.js`): every song is complete and in key, the form has its five
   sections, every reachable tempo has at least two songs, and song choice avoids repeats
