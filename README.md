@@ -73,8 +73,12 @@ control, and a change is only clean **on the beat**.
   (a stripe down the back, fin edges, eyes). Sharks are drawn darker than the lanes, with broad
   wing-like pectorals, a tall dorsal, a big crescent tail and a contact shadow, so they read from above
   and behind. Every shark, fins included, fits inside its own lane: yours fills about 85% of it and
-  the biggest predator about 96%, whatever the storm size or camera. Rivals share your hide with green
-  or red markings; size tells juvenile from predator.
+  the biggest predator about 96%, whatever the storm size or camera. Rival sharks show their size in their
+  **length** (their span stays lane-sized): a **predator** is about twice your length, with a heavy head,
+  three dorsal fins, a char-black hide cracked with red-hot seams, a red under-glow and an ember wake.
+  A **juvenile** is about half your length, stubby and big-eyed, pale with bright green markings, a green
+  glow and a green wake. Their hit shape is a capsule along the body, so a predator's tail is as
+  dangerous as its jaws, while a juvenile is a small mouthful. Neither reaches into the next lane.
 - Fill the **satiety** meter to win. It drains slowly, and if it empties you starve.
 - Dying sends you back to the first storm with the same map.
 - **Leaping:** from the outermost stream, move outward on the beat to enter jump view: you circle the

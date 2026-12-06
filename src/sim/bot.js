@@ -3,7 +3,7 @@
 import { CFG } from './config.js';
 import { mulberry32 } from './rng.js';
 import {
-  advanceMover, startGlide, moverXY, speedOf, radiusOf, isThreat, isFood, dirAt, wrap, angDiff, ringRadius,
+  advanceMover, startGlide, moverXY, speedOf, radiusOf, sharkHalfLen, isThreat, isFood, dirAt, wrap, angDiff, ringRadius,
 } from './sim.js';
 
 const H = 5;        // lookahead horizon (beats)
@@ -103,7 +103,7 @@ export class Bot {
         [xs[k], ys[k]] = moverXY(m, storm);
         rs[k] = m.r; angs[k] = m.angle;
       }
-      out.push({ c, xs, ys, rs, angs, wakeStep, rad: radiusOf(c), finalRing: m.glide ? m.glide.toRing : m.ring, finalAngle: m.angle });
+      out.push({ c, xs, ys, rs, angs, wakeStep, rad: radiusOf(c), hl: sharkHalfLen(c), finalRing: m.glide ? m.glide.toRing : m.ring, finalAngle: m.angle });
     }
     return out;
   }
@@ -150,7 +150,14 @@ export class Bot {
       const [x, y] = moverXY(m, storm);
       for (const pr of preds) {
         if (eaten.has(pr)) continue;
-        const dx = pr.xs[k] - x, dy = pr.ys[k] - y;
+        let dx = pr.xs[k] - x, dy = pr.ys[k] - y;
+        if (pr.hl) {
+          // a shark's hit shape is a capsule along its heading
+          let hx = pr.xs[k] - pr.xs[k - 1], hy = pr.ys[k] - pr.ys[k - 1];
+          const hn = Math.hypot(hx, hy) || 1; hx /= hn; hy /= hn;
+          const t = Math.max(-pr.hl, Math.min(pr.hl, -(dx * hx + dy * hy)));
+          dx += hx * t; dy += hy * t;
+        }
         const d2 = dx * dx + dy * dy;
         const threat = pr.c.kind === 'fish' ? k >= pr.wakeStep : pr.c.role === 'pred';
         const rr = CFG.playerRadius + (threat && pr.c.kind === 'fish' ? CFG.fishArmedRadius : pr.rad) + (threat ? 0.15 : -0.05);
@@ -163,7 +170,7 @@ export class Bot {
           close.add(pr); score -= this.margin;
         } else if (threat && pr.c.kind === 'shark') {
           // predators may hop into our stream: keep clear of the adjacent one
-          if (Math.abs(pr.rs[k] - m.r) < 1.3 && d2 < 2.2 * 2.2) score -= 30;
+          if (Math.abs(pr.rs[k] - m.r) < 1.3 && d2 < (2.2 + pr.hl) * (2.2 + pr.hl)) score -= 30;
         }
       }
     }

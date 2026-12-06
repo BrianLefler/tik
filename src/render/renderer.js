@@ -8,7 +8,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CFG } from '../sim/config.js';
-import { dirAt, wrap, angDiff, sharkRel, swellOf } from '../sim/sim.js';
+import { dirAt, wrap, angDiff, sharkRel, sharkLenRel, swellOf } from '../sim/sim.js';
 import { createClouds, MAXL, GRID } from './clouds.js';
 import { FX } from './fx.js';
 import { buildShark, buildBlowfish, loadCreatureTextures, ACCENT } from './models.js';
@@ -482,7 +482,16 @@ export class Renderer {
     if (!entry) {
       let model;
       if (c.kind === 'fish') model = buildBlowfish(ACCENT.food);
-      else model = buildShark(c.role === 'juv' ? ACCENT.food : ACCENT.threat, { size: c.size, tint: c.role === 'juv' ? new THREE.Color(0.66, 0.64, 0.6) : new THREE.Color(0.5, 0.44, 0.44) });
+      else {
+        // size is in the LENGTH (predators ~2x yours, juveniles ~0.55x); colour is unmistakable:
+        // predators char-black with red-hot seams, juveniles pale with bright green markings
+        const juv = c.role === 'juv';
+        model = buildShark(juv ? ACCENT.food : ACCENT.threat, {
+          role: juv ? 'juv' : 'pred', len: sharkLenRel(c) / sharkRel(c),
+          tint: juv ? new THREE.Color(1.15, 1.2, 1.1) : new THREE.Color(0.07, 0.06, 0.06),
+        });
+        model.len = sharkLenRel(c) / sharkRel(c);
+      }
       this.scene.add(model.root);
       // rival sharks scale with the player's model: predators are bigger than you, juveniles smaller
       entry = { model, px: c.x, py: c.y, yaw: null, seed: Math.random() * 10, base: model.kind === 'shark' ? this.playerScale * sharkRel(c) : FISH_BASE };
@@ -548,6 +557,7 @@ export class Renderer {
       this.animateShark(m, beat, c.intent ? c.intent : 0, 1);
       const flash = c.intent ? 1.3 : 1;
       m.glow.color.copy(c.role === 'juv' ? ACCENT.food : ACCENT.threat).multiplyScalar(flash);
+      m.halo.material.color.copy(m.glow.color).multiplyScalar(c.role === 'juv' ? 0.25 : 0.45);
     }
   }
 
@@ -619,12 +629,17 @@ export class Renderer {
     }
     // rival wakes
     for (const [, ent] of this.models) {
-      if (ent.model.kind !== 'shark' || Math.random() > 0.5) continue;
-      const r = ent.model.root;
+      const md = ent.model;
+      if (md.kind !== 'shark') continue;
+      const pred = md.role === 'pred';
+      if (Math.random() > (pred ? 0.9 : 0.6)) continue;
+      const r = md.root;
       const yaw = r.rotation.y;
-      const s = r.scale.x;
-      this.fx.emit(r.position.x - Math.cos(yaw) * 0.55 * s, -r.position.z - Math.sin(yaw) * 0.55 * s, 0.35, 0, 0, 0.05,
-        tmpC.copy(ent.model.glow.color).multiplyScalar(0.25), 0.25 * s, 0.5, 0.5);
+      const s = r.scale.x, len = md.len || 1;
+      const back = (0.54 * len + 0.3 - 0.1 * (len - 1)) * s; // the tail tip, wherever the length puts it
+      // wakes take the accent colour: an ember trail behind a predator, a green one behind a juvenile
+      this.fx.emit(r.position.x - Math.cos(yaw) * back + (Math.random() - 0.5) * 0.15, -r.position.z - Math.sin(yaw) * back + (Math.random() - 0.5) * 0.15, 0.3, 0, 0, 0.04,
+        tmpC.copy(md.glow.color).multiplyScalar(pred ? 0.45 : 0.3), (pred ? 0.3 : 0.2) * s, pred ? 0.8 : 0.6, 0.5);
     }
 
   }

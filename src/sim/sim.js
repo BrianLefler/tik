@@ -57,6 +57,12 @@ export function hermite(c, u) {
   ];
 }
 
+/** unit heading of a ring-bound mover: along its lane's flow (blended while gliding) */
+export function headingOf(m, storm) {
+  const d = m.glide ? (dirAt(storm, m.glide.toRing) || 1) : dirAt(storm, Math.min(m.ring, storm.n - 1));
+  return [-Math.sin(m.angle) * d, Math.cos(m.angle) * d];
+}
+
 export function moverXY(m, storm) {
   return [storm.cx + m.r * Math.cos(m.angle), storm.cy + m.r * Math.sin(m.angle)];
 }
@@ -73,6 +79,35 @@ export function sharkRel(c) {
   if (c.role !== 'pred') return Math.min(1, c.size * 1.15);
   const k = Math.min(1, Math.max(0, (c.size - 1.3) / 0.45));
   return Math.min(CFG.predFit / CFG.playerFit, 1.06 + 0.09 * k);
+}
+/**
+ * A rival's drawn LENGTH relative to the player (its span stays lane-sized):
+ * predators are 1.8-2.2x your length, juveniles 0.5-0.6x.
+ */
+export function sharkLenRel(c) {
+  if (c.role === 'pred') return 1.8 + 0.4 * Math.min(1, Math.max(0, (c.size - 1.3) / 0.45));
+  return 0.5 + 0.1 * Math.min(1, Math.max(0, (c.size - 0.55) / 0.25));
+}
+/**
+ * Half-length of a shark's hit capsule (the straight part, beyond the radius at
+ * each end), so a long predator is dangerous along its body, not just at a dot.
+ */
+export function sharkHalfLen(c) {
+  if (c.kind !== 'shark') return 0;
+  return Math.max(0, CFG.playerHalfLen * sharkLenRel(c) * 0.85 - radiusOf(c));
+}
+/**
+ * Distance from (px, py) to creature c's hit shape: a capsule along its heading
+ * for sharks, a point otherwise. hx, hy: c's unit heading.
+ */
+export function shapeDist(c, px, py, hx, hy) {
+  const hl = sharkHalfLen(c);
+  let dx = px - c.x, dy = py - c.y;
+  if (hl > 0) {
+    const t = Math.max(-hl, Math.min(hl, dx * hx + dy * hy));
+    dx -= hx * t; dy -= hy * t;
+  }
+  return Math.hypot(dx, dy);
 }
 /** how far a slowfish has swollen towards waking (0 calm .. 1 about to arm) */
 export function swellOf(c, beat) {
@@ -499,7 +534,7 @@ export class Sim {
         if (armAt > H) continue;
         hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * CFG.fishSpeed * ss) / ringRadiusN(c.ring), from: armAt, rad: CFG.fishArmedRadius, pred: false });
       } else if (c.role === 'pred') {
-        hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * c.speed * ss) / ringRadiusN(c.ring), from: 0, rad: radiusOf(c), pred: true, sp: c.speed * ss });
+        hostiles.push({ ring: c.ring, a: c.angle, w: (s.state.streams[c.ring].dir * c.speed * ss) / ringRadiusN(c.ring), from: 0, rad: radiusOf(c) + sharkHalfLen(c), pred: true, sp: c.speed * ss });
       }
     }
     const margin = CFG.arrivalMargin;
@@ -695,8 +730,13 @@ export class Sim {
       for (const c of cs) {
         if (!c.alive) continue;
         const rr = CFG.playerRadius + radiusOf(c, this.beat);
-        const dx = c.x - p.x, dy = c.y - p.y;
-        if (dx * dx + dy * dy > rr * rr) continue;
+        if (c.kind === 'shark') {
+          const [hx, hy] = headingOf(c, storm);
+          if (shapeDist(c, p.x, p.y, hx, hy) > rr) continue;
+        } else {
+          const dx = c.x - p.x, dy = c.y - p.y;
+          if (dx * dx + dy * dy > rr * rr) continue;
+        }
         if (isFood(c)) {
           c.alive = false;
           const food = c.kind === 'fish' ? CFG.fishFood : CFG.juvFood;
@@ -715,11 +755,11 @@ export class Sim {
     // rivals vs fish
     for (const s of cs) {
       if (!s.alive || s.kind !== 'shark') continue;
+      const [hx, hy] = headingOf(s, storm);
       for (const f of cs) {
         if (!f.alive || f.kind !== 'fish') continue;
         const rr = radiusOf(s) + radiusOf(f);
-        const dx = f.x - s.x, dy = f.y - s.y;
-        if (dx * dx + dy * dy > rr * rr) continue;
+        if (shapeDist(s, f.x, f.y, hx, hy) > rr) continue;
         f.alive = false;
         if (f.state === 'rest') {
           this.emit('rivalEat', { x: f.x, y: f.y, id: f.id, by: s.id });

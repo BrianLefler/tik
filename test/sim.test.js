@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Sim, makeFish, makeShark, dirAt, wrap, speedOf, radiusOf, sharkRel, moverXY, ringRadius, angDiff } from '../src/sim/sim.js';
+import { Sim, makeFish, makeShark, dirAt, wrap, speedOf, radiusOf, sharkRel, sharkLenRel, shapeDist, moverXY, ringRadius, angDiff } from '../src/sim/sim.js';
 import { Bot, runBot } from '../src/sim/bot.js';
 import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
@@ -546,4 +546,26 @@ test('wake timers run in seconds, so a fast tempo does not hurry the slowfish', 
     assert.ok(Math.abs(wokeAt - 40) < 1, `${bpm} BPM: woke after ${wokeAt.toFixed(1)} s`);
     assert.equal(wokeBeat - warnBeat, CFG.wakeWarnBeats, 'the telegraph still lasts its beats');
   }
+});
+
+test('rival sharks: size is in the length; the hit shape is a capsule along the body', () => {
+  const pred = makeShark('pred', 1, 0, 1.5), juv = makeShark('juv', 1, 0, 0.7);
+  assert.ok(sharkLenRel(pred) >= 1.8 && sharkLenRel(pred) <= 2.2);
+  assert.ok(sharkLenRel(juv) >= 0.5 && sharkLenRel(juv) <= 0.6);
+  for (const c of [pred, juv]) { c.x = 0; c.y = 0; }
+  // heading +x: a point 1.4 units behind the centre, on the body line
+  const rr = (c) => CFG.playerRadius + radiusOf(c);
+  assert.ok(shapeDist(pred, -1.4, 0, 1, 0) < rr(pred), 'a predator is dangerous along its whole body');
+  assert.ok(shapeDist(juv, -1.4, 0, 1, 0) > rr(juv), 'a juvenile is short');
+  // never reaches into the neighbouring lane
+  assert.ok(shapeDist(pred, 0, CFG.ringSpacing, 1, 0) > rr(pred));
+  // in play: a predator alongside but a lane away never kills; on the same lane, its tail does
+  const { sim, storm } = arena({ n: 4, ring: 1, angle: 0, dirs: [1, 1, 1, 1] });
+  sim.hunger = 0.9;
+  const p2 = makeShark('pred', 2, 0.05, 1.6);
+  storm.state.creatures.push(p2);
+  p2.speed = sim.player.r ? CFG.playerSpeed * (ringRadius(storm, 2) / ringRadius(storm, 1)) : 1; // keep pace alongside
+  p2.cooldown = 1e9;
+  sim.step(3);
+  assert.ok(!sim.drainEvents().some((e) => e.type === 'death'), 'alongside in the next lane: safe');
 });

@@ -41,6 +41,7 @@ export const CFG = {
   // rival sharks
   juvSpeed: 1.15,
   predSpeed: 0.75,
+  playerHalfLen: 0.9,        // the player's drawn half-length (nose to tail tip ~1.8 units)
   playerFit: 1.05,           // drawn shark span (fins included) in world units: lane is 1.25
   predFit: 1.2,              // the widest predator span, still inside its lane
 

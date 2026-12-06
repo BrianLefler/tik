@@ -53,7 +53,7 @@ function tex(k) {
  * grooves of the paint pick up the gameplay colour), a soft warm rim light so
  * the creature lifts off the deck, and for lowfish a slowfish -> blowfish crossfade.
  */
-function hideMaterial(kind, { tint = new THREE.Color(1, 1, 1), fallback = new THREE.Color(0.62, 0.44, 0.32), repeat = [1, 1], glowCol, glowAmt = 0.6, line = 0 } = {}) {
+function hideMaterial(kind, { tint = new THREE.Color(1, 1, 1), fallback = new THREE.Color(0.62, 0.44, 0.32), repeat = [1, 1], glowCol, glowAmt = 0.6, line = 0, seam = 0.12, pale = 0 } = {}) {
   const m = new THREE.MeshStandardMaterial({
     color: 0xffffff, roughness: 0.9, metalness: kind === 'fin' ? 0.05 : 0.15, envMapIntensity: 0.12,
   });
@@ -69,6 +69,8 @@ function hideMaterial(kind, { tint = new THREE.Color(1, 1, 1), fallback = new TH
     uGlowAmt: { value: glowAmt },
     uArmed: { value: 0 },
     uLine: { value: line },
+    uSeam: { value: seam },
+    uPale: { value: pale },
     uRim: { value: new THREE.Color(1.0, 0.84, 0.66).multiplyScalar(0.15) },
   };
   m.userData.u = u;
@@ -81,7 +83,7 @@ function hideMaterial(kind, { tint = new THREE.Color(1, 1, 1), fallback = new TH
       .replace('#include <common>', `#include <common>
 varying vec3 vObjN;
 uniform sampler2D tA, tB;
-uniform float uLoaded, uGlowAmt, uArmed, uLine;
+uniform float uLoaded, uGlowAmt, uArmed, uLine, uSeam, uPale;
 uniform vec2 uRepeat;
 uniform vec3 uTint, uFallback, uGlowCol, uRim;
 float hideGroove;`)
@@ -99,7 +101,8 @@ float hideGroove;`)
   c = mix(c, bel, smoothstep(-0.05, -0.45, normalize(vObjN).y));` : ''}
   float lum = dot(c, vec3(0.3, 0.55, 0.15));
   hideGroove = smoothstep(${kind === 'fish' ? '0.07, 0.025' : '0.05, 0.018'}, lum); // linear-space luminance of the painted grooves
-  c = mix(uFallback, c, uLoaded) * uTint;
+  c = mix(uFallback, c, uLoaded);
+  c = mix(c, vec3(0.78, 0.82, 0.74) * (0.75 + 0.5 * dot(c, vec3(0.3, 0.55, 0.15))), uPale) * uTint; // pale hides (juveniles)
   diffuseColor.rgb *= c;
 }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -113,7 +116,7 @@ float hideGroove;`)
   float ridge = smoothstep(0.016, 0.004, abs(vy - 0.25)) * smoothstep(0.1, 0.2, vUv.x) * smoothstep(0.8, 0.55, vUv.x);
   float flank = min(min(abs(vy), abs(vy - 0.5)), abs(vy - 1.0));
   float gills = smoothstep(0.12, 0.02, abs(fract(vUv.x * 70.0) - 0.5) - 0.36) * step(0.19, vUv.x) * step(vUv.x, 0.262) * smoothstep(0.09, 0.05, flank);
-  g = g * 0.12 + uLine * (ridge * 0.9 + gills * 0.12);` : ''}
+  g = g * uSeam + uLine * (ridge * 0.9 + gills * 0.12);` : ''}
   ${kind === 'fish' ? `
   // slowfish markings: rows of bioluminescent spots along the body; they drain away as it
   // arms, when the glowing fissures take over (v runs nose -> tail, u around the body)
@@ -126,7 +129,7 @@ float hideGroove;`)
   spot = max(spot, dors * 0.8);
   g = max(g * 0.5, spot * (1.0 - uArmed) * 1.6);` : ''}
   ${kind === 'spine' ? 'g = smoothstep(0.35, 0.95, vUv.y);' : ''}
-  ${kind === 'fin' ? 'g = uLine * smoothstep(0.9, 0.99, vUv.y) * 0.45; // marked fin edges' : ''}
+  ${kind === 'fin' ? 'g = g * uSeam * 0.6 + uLine * smoothstep(0.9, 0.99, vUv.y) * 0.45; // marked fin edges' : ''}
   totalEmissiveRadiance += uGlowCol * g * uGlowAmt;
   // soft warm rim: separates the creature from the deck like backlit cloud edges
   float ndv = abs(dot(normal, normalize(vViewPosition)));
@@ -270,43 +273,79 @@ function glowHolder(accent, mats) {
 /**
  * @param accent marking colour (player cyan, juvenile green, predator red)
  * @param opts.size overall scale, opts.tint hide multiplier, opts.shadow contact-shadow opacity
+ * @param opts.len body length relative to the player's (span unchanged, so fins stay in-lane)
+ * @param opts.role 'player' | 'pred' (char-black, red-hot seams, heavy head, extra dorsals) |
+ *   'juv' (pale, bright green markings, stubby, big eyes)
  */
-export function buildShark(accent, { size = 1, tint, shadow = 0.55 } = {}) {
+export function buildShark(accent, { size = 1, tint, shadow = 0.55, len = 1, role = 'player' } = {}) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
+  const pred = role === 'pred', juv = role === 'juv';
   // darker than the lanes beneath it so the silhouette pops on tan and blue alike
   const hideTint = tint || new THREE.Color(0.6, 0.6, 0.66);
-  const hull = hideMaterial('shark', { tint: hideTint, repeat: [1.75, 1], glowAmt: 0.6, line: 1, fallback: new THREE.Color(0.42, 0.32, 0.27) });
-  const finMat = hideMaterial('fin', { tint: hideTint.clone().multiplyScalar(0.8), glowAmt: 0.6, line: 1, fallback: new THREE.Color(0.4, 0.3, 0.25) });
+  const seam = pred ? 1.1 : juv ? 1.3 : 0.12;
+  const line = pred ? 1.6 : juv ? 2.4 : 1;
+  const pale = juv ? 0.8 : 0;
+  const hull = hideMaterial('shark', { tint: hideTint, repeat: [1.75 * len, 1], glowAmt: pred ? 0.9 : 0.6, line, seam, pale, fallback: new THREE.Color(0.42, 0.32, 0.27) });
+  const finMat = hideMaterial('fin', { tint: hideTint.clone().multiplyScalar(0.8), glowAmt: pred ? 0.9 : 0.6, line: line * (pred || juv ? 1.6 : 1), seam, pale, fallback: new THREE.Color(0.4, 0.3, 0.25) });
   const glow = glowHolder(accent, [hull, finMat]);
+  const X = (x) => x * len; // positions along the body stretch with its length
 
-  body.add(new THREE.Mesh(sharkBodyGeo(), hull));
-  // tall dorsal, small second dorsal and anal fin
+  const hullMesh = new THREE.Mesh(sharkBodyGeo(), hull);
+  // juveniles are stubby and a little plump; predators long with a deep, heavy front
+  hullMesh.scale.set(len, juv ? 1.12 : 1, juv ? 1.08 : 1);
+  body.add(hullMesh);
+  if (pred) {
+    // a heavy head and jaw: a second hull, short and deep, over the front third
+    const head = new THREE.Mesh(sharkBodyGeo(), hull);
+    head.scale.set(len * 0.42, 1.22, 1.08);
+    head.position.set(X(0.52) - 0.52 * len * 0.42, -0.015, 0);
+    body.add(head);
+  }
+  // tall dorsal (more and larger on a predator), small second dorsal and anal fin
+  const finK = pred ? 1.3 : juv ? 0.8 : 1;
   const dorsal = new THREE.Mesh(finGeo('dorsal', DORSAL, 0.03), finMat);
-  dorsal.position.set(0.06, 0.16, 0);
+  dorsal.position.set(X(0.06), 0.16, 0);
+  dorsal.scale.set(finK, finK, 1);
+  body.add(dorsal);
+  if (pred) {
+    for (const [x, k] of [[-0.16, 0.85], [-0.33, 0.6]]) {
+      const d = new THREE.Mesh(finGeo('dorsal', DORSAL, 0.03), finMat);
+      d.position.set(X(x), 0.13, 0);
+      d.scale.set(k * 1.2, k * 1.2, 1);
+      body.add(d);
+    }
+  }
   const d2 = new THREE.Mesh(finGeo('small', SMALL), finMat);
-  d2.position.set(-0.36, 0.06, 0);
+  d2.position.set(X(-0.36), 0.06, 0);
   const anal = new THREE.Mesh(finGeo('small', SMALL), finMat);
-  anal.position.set(-0.34, -0.05, 0); anal.scale.y = -1;
-  body.add(dorsal, d2, anal);
+  anal.position.set(X(-0.34), -0.05, 0); anal.scale.y = -1;
+  body.add(d2, anal);
   // pectorals spread like wings, drooping slightly: the shape you read from above and behind
   for (const sgn of [1, -1]) {
     const pf = new THREE.Mesh(finGeo('pect', PECT, 0.032), finMat);
-    pf.position.set(0.14, -0.06, 0.11 * sgn);
+    pf.position.set(X(0.14), -0.06, 0.11 * sgn);
     pf.rotation.x = sgn * (Math.PI / 2 + 0.22); // span along +-z, drooping ~12 degrees
+    if (pred) pf.scale.set(1.35, 1, 1); // longer chord, same span
     body.add(pf);
   }
-  // eyes: dark, with a glint of the marking colour
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x120c0a, roughness: 0.3, metalness: 0.1, emissive: accent.clone().multiplyScalar(0.5) });
+  // eyes: dark, with a glint of the marking colour (big, bright and round on a juvenile)
+  const eyeMat = new THREE.MeshStandardMaterial({ color: juv ? 0x0a0a0a : 0x120c0a, roughness: 0.3, metalness: 0.1, emissive: accent.clone().multiplyScalar(pred ? 1.4 : 0.5) });
   for (const z of [0.078, -0.078]) {
     const e = new THREE.Mesh(eyeGeo(), eyeMat);
-    e.position.set(0.39, 0.04, z);
+    e.position.set(X(0.39), 0.04, z * (juv ? 1.2 : 1));
+    if (juv) {
+      e.scale.setScalar(2.3);
+      const scl = new THREE.Mesh(eyeGeo(), new THREE.MeshStandardMaterial({ color: 0xe8f0dc, roughness: 0.4 }));
+      scl.scale.setScalar(1.35); scl.position.set(-0.006, 0, 0);
+      e.add(scl);
+    }
     body.add(e);
   }
   // tail: pivots at the peduncle for the beat-synced stroke
   const tail = new THREE.Group();
-  tail.position.set(-0.54, 0.01, 0);
+  tail.position.set(X(-0.54), 0.01, 0);
   body.add(tail);
   const tail2 = new THREE.Group();
   tail2.position.set(-0.02, 0, 0);
@@ -315,14 +354,20 @@ export function buildShark(accent, { size = 1, tint, shadow = 0.55 } = {}) {
   const dn = new THREE.Mesh(finGeo('cdn', CAUDAL_DN, 0.04), finMat);
   dn.scale.y = -1;
   tail2.add(up, dn);
+  if (pred) tail2.scale.set(1.3, 1.2, 1);
+  if (juv) tail2.scale.set(0.8, 0.85, 1);
+  // keep the body centred on the creature's position whatever its length
+  body.position.x = 0.1 * (len - 1);
 
-  const halo = haloMesh(accent, 1.2);
-  halo.visible = false; // sharks carry their colour in their markings, not in a haze
+  // rivals wear their colour as an under-glow too, so it reads at a distance
+  const halo = haloMesh(accent, pred ? 1.2 + 1.3 * len : 1.4);
+  halo.visible = role !== 'player';
+  halo.scale.z *= pred ? 0.55 : 1;
   root.add(halo);
-  const sh = shadowMesh(1.6, shadow, 0.75);
+  const sh = shadowMesh(1.6 * Math.max(1, len * 0.9), shadow, 0.75 / Math.max(1, len * 0.8));
   root.add(sh);
   root.scale.setScalar(size);
-  return { root, body, tail, tail2, glow, halo, shadow: sh, seams: [], kind: 'shark', mats: [hull, finMat] };
+  return { root, body, tail, tail2, glow, halo, shadow: sh, seams: [], kind: 'shark', role, mats: [hull, finMat] };
 }
 
 // ---------------------------------------------------------------- lowfish (slowfish / blowfish)
