@@ -8,7 +8,7 @@
 //   reverb (generated IR) / tempo-synced delay ─────┘
 //   sfx ───────────────────────────────────────────────────────────────────────────→ master
 //   master → compressor → makeup → soft limiter → out (mute) → destination
-import { SONGS, FORM_START, sectionAt, chordAt, chordMidis, degMidi, pickSong, inRange } from './songs.js';
+import { SONGS, FORM_START, sectionAt, chordAt, chordMidis, degMidi, pickSong, inRange, tempoSwitchDue } from './songs.js';
 import { CFG } from './sim/config.js';
 
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
@@ -687,8 +687,8 @@ export class Music {
         this.fillBar = true;
         this.riser(t, spb * 4, 0.12);
       }
-    } else if (!this.pinned && !this.manual && !this.dead && !inRange(this.song, this.bpm, 4)) {
-      // crossed out of this song's tempo band
+    } else if (!this.pinned && !this.manual && !this.dead && tempoSwitchDue(this.song, this.bpm, gBar - (this.songSince ?? this.bar0))) {
+      // crossed out of this song's tempo band (after its minimum run)
       this.requestSong(pickSong(this.bpm, this.songIdx, this.recent), FORM_START.groove, 'tempo');
       if (this.pending.at === gBar + 1) { this.fillBar = true; this.riser(t, spb * 4, 0.12); }
     }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SONGS, MODES, FORM, FORM_START, sectionAt, pickSong, inRange, chordMidis, degMidi } from '../src/songs.js';
+import { SONGS, MODES, FORM, FORM_START, sectionAt, pickSong, inRange, chordMidis, degMidi, tempoSwitchDue, MIN_SONG_BARS } from '../src/songs.js';
 
 test('at least six songs, each with its own name, key/mode and complete parts', () => {
   assert.ok(SONGS.length >= 6);
@@ -73,4 +73,26 @@ test('harmony helpers stay in key', () => {
       assert.ok(c[0] < c[1] && c[1] < c[2] && c[2] < c[3]);
     }
   }
+});
+
+test('tempo-driven song changes never flap, even with the fastest tempo rise', () => {
+  for (const rise of [0.0019, 0.005, 0.01, 0.015]) {
+    let bpm = 84, song = pickSong(bpm), bars = 0, recent = [song];
+    const runs = [];
+    for (let bar = 0; bar < 400; bar++) {
+      bpm = Math.min(170, bpm * Math.pow(1 + rise, 4));
+      bars++;
+      if (tempoSwitchDue(SONGS[song], bpm, bars)) {
+        runs.push(bars);
+        song = pickSong(bpm, song, recent);
+        recent = [song, ...recent].slice(0, 6);
+        assert.ok(inRange(SONGS[song], bpm), `rise ${rise}: the new song suits ${bpm.toFixed(0)} bpm`);
+        bars = 0;
+      }
+    }
+    assert.ok(runs.every((b) => b >= MIN_SONG_BARS), `rise ${rise}: runs ${runs}`);
+    assert.ok(runs.length <= 4, `rise ${rise}: ${runs.length} tempo changes on the way to the cap`);
+    assert.ok(!tempoSwitchDue(SONGS[song], 170, 999), 'the song at the cap stays');
+  }
+  assert.ok(MIN_SONG_BARS >= 24 && MIN_SONG_BARS <= 32);
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Sim, makeFish, makeShark, dirAt, wrap, speedOf } from '../src/sim/sim.js';
+import { Sim, makeFish, makeShark, dirAt, wrap, speedOf, radiusOf, sharkRel } from '../src/sim/sim.js';
 import { Bot, runBot } from '../src/sim/bot.js';
 import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
@@ -68,12 +68,19 @@ test('timing window respects the 90ms minimum at high tempo', () => {
   assert.ok(Math.abs(w - (0.09 * 170) / 60) < 1e-9);
 });
 
-test('tempo creeps up slowly and caps', () => {
+test('tempo rises 0.5% per beat by default, follows the setting, and caps', () => {
+  assert.equal(CFG.creepPerBeat, 0.005);
   const { sim } = arena({ n: 4, ring: 1 });
-  sim.step(100);
-  assert.ok(sim.bpm > CFG.baseBpm * 1.15 && sim.bpm < CFG.baseBpm * 1.3, `bpm ${sim.bpm}`);
+  sim.step(50);
+  assert.ok(Math.abs(sim.bpm - CFG.baseBpm * Math.pow(1.005, 50)) < 1e-6, `bpm ${sim.bpm}`);
   sim.step(2000);
-  assert.ok(sim.bpm <= CFG.maxBpm);
+  assert.equal(sim.bpm, CFG.maxBpm);
+  const flat = new Sim({ seed: 2, rise: 0 });
+  flat.step(60);
+  assert.equal(flat.bpm, CFG.baseBpm, 'a zero rise keeps the tempo steady');
+  const fast = new Sim({ seed: 2, rise: 0.015 });
+  fast.step(20);
+  assert.ok(Math.abs(fast.bpm - CFG.baseBpm * Math.pow(1.015, 20)) < 1e-6);
 });
 
 test('(b) eating a resting blowfish fills the meter', () => {
@@ -435,4 +442,25 @@ test('launch-prep speed multiplies movement only in jump view', () => {
   const bpm = sim.bpm;
   sim.step(1);
   assert.ok(sim.bpm >= bpm, 'tempo untouched');
+});
+
+test('lowfish and sharks fit their lanes; collision radii follow the drawn size', () => {
+  // drawn spans (fins and spines included) stay inside a lane
+  assert.ok(CFG.playerFit < CFG.ringSpacing && CFG.predFit < CFG.ringSpacing);
+  assert.ok(2 * 0.52 < CFG.ringSpacing, 'blowfish spine tips stay in the lane');
+  for (const size of [0.55, 0.8, 1.3, 1.5, 1.75]) {
+    const s = makeShark(size > 1 ? 'pred' : 'juv', 0, 0, size);
+    assert.ok(sharkRel(s) * CFG.playerFit <= CFG.predFit + 1e-9, `shark ${size} fits`);
+    assert.ok(radiusOf(s) <= CFG.ringSpacing / 2, 'hit circle within the lane');
+  }
+  // a slowfish is small, swells while it wakes, and the blowfish is big
+  const f = makeFish(0, 0, 'rest');
+  f.wakeAt = 100;
+  const r0 = radiusOf(f, 90), r1 = radiusOf(f, 97), r2 = radiusOf(f, 99.9);
+  assert.equal(r0, CFG.fishRestRadius);
+  assert.ok(r0 < r1 && r1 < r2 && r2 <= CFG.fishSwellRadius + 1e-9);
+  f.state = 'armed';
+  assert.equal(radiusOf(f, 101), CFG.fishArmedRadius);
+  assert.ok(CFG.fishArmedRadius > CFG.fishSwellRadius && CFG.fishArmedRadius + CFG.playerRadius < CFG.ringSpacing,
+    'a blowfish never reaches you in the neighbouring lane');
 });

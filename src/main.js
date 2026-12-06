@@ -72,6 +72,7 @@ const num = (v, lo, hi, def) => { const x = parseFloat(v); return Number.isFinit
 const settings = {
   speed: num(params.get('speed') ?? store.get('speed'), 0.5, 4, 2),
   prep: num(params.get('prep') ?? store.get('prep'), 1, 3, 1),
+  rise: num(params.get('rise') ?? store.get('rise'), 0, 1.5, 0.5), // tempo rise, % per beat
   offbeat: ['slow', 'flounder'].includes(params.get('offbeat')) ? params.get('offbeat')
     : ['slow', 'flounder'].includes(store.get('offbeat')) ? store.get('offbeat') : 'slow',
 };
@@ -85,20 +86,25 @@ for (const b of segOff) {
 }
 const rngSpeed = document.getElementById('rng-speed');
 const rngPrep = document.getElementById('rng-prep');
+const rngRise = document.getElementById('rng-rise');
 const rngLat = document.getElementById('rng-latency');
 function applySettings() {
   sim.speedScale = settings.speed;
   sim.prepScale = settings.prep;
   sim.offbeatMode = settings.offbeat;
+  sim.rise = settings.rise / 100;
   for (const b of segOff) b.classList.toggle('on', b.dataset.offbeat === settings.offbeat);
   document.getElementById('hint-offbeat').textContent = OFFBEAT_HINT[settings.offbeat];
   rngSpeed.value = settings.speed; rngPrep.value = settings.prep;
   document.getElementById('val-speed').textContent = settings.speed + '×';
   document.getElementById('val-prep').textContent = settings.prep + '×';
+  rngRise.value = settings.rise;
+  document.getElementById('val-rise').textContent = +settings.rise.toFixed(2) + '% / beat';
 }
 rngSpeed.addEventListener('input', () => { settings.speed = num(rngSpeed.value, 0.5, 4, 2); store.set('speed', settings.speed); applySettings(); });
 rngPrep.addEventListener('input', () => { settings.prep = num(rngPrep.value, 1, 3, 1); store.set('prep', settings.prep); applySettings(); });
-for (const r of [rngSpeed, rngPrep, rngLat]) r.addEventListener('change', () => r.blur());
+rngRise.addEventListener('input', () => { settings.rise = num(rngRise.value, 0, 1.5, 0.5); store.set('rise', settings.rise); applySettings(); });
+for (const r of [rngSpeed, rngPrep, rngRise, rngLat]) r.addEventListener('change', () => r.blur());
 const settingsEl = document.getElementById('settings');
 function showSettings(v) { settingsEl.classList.toggle('hidden', !v); }
 for (const id of ['btn-settings', 'btn-settings-title']) {
@@ -163,7 +169,7 @@ function start() {
 }
 
 function newRun() {
-  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat });
+  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat, rise: settings.rise / 100 });
   bot = opt.autoplay ? new Bot() : null;
   renderer.clearModels();
   renderer.cam.init = false;

@@ -4,7 +4,8 @@ export const CFG = {
   // tempo
   baseBpm: 84,
   maxBpm: 170,
-  creepPerBeat: 0.0019,      // +0.19% per beat
+  creepPerBeat: 0.005,       // default tempo rise: +0.5% per beat (a setting: 0 .. 1.5%)
+  maxCreepPerBeat: 0.015,
   flounderDrop: 0.25,        // 'flounder' mode: tempo falls by 25% on an off-beat move
   offbeatMode: 'slow',       // 'slow' (default): off-beat moves happen slowly; 'flounder': stuck, tempo drops
   slowGlideBeats: 2,         // 'slow' mode: an off-beat lane change takes two whole beats
@@ -44,8 +45,8 @@ export const CFG = {
   // hunger
   hungerStart: 0.2,
   hungerDrainPerBeat: 0.0006,
-  fishFood: 0.021,
-  juvFood: 0.075,
+  fishFood: 0.027,           // tuned with the 0.5%/beat tempo rise: a win takes ~200 beats
+  juvFood: 0.09,
 
   // jump / launch
   orbitGap: 1.5,

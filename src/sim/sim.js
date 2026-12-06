@@ -104,9 +104,10 @@ export function makeShark(role, ring, angle, size) {
 }
 
 export class Sim {
-  constructor({ seed = 1, beat = 0, speedScale = CFG.defaultSpeedScale, prepScale = CFG.defaultPrepScale, offbeatMode = CFG.offbeatMode } = {}) {
+  constructor({ seed = 1, beat = 0, speedScale = CFG.defaultSpeedScale, prepScale = CFG.defaultPrepScale, offbeatMode = CFG.offbeatMode, rise = CFG.creepPerBeat } = {}) {
     this.seed = seed >>> 0;
     this.offbeatMode = offbeatMode; // 'slow' | 'flounder': what an off-beat move does
+    this.rise = rise;               // tempo creep per clean beat (fraction, e.g. 0.005 = +0.5%)
     this.speedScale = speedScale; // global movement multiplier (not the tempo)
     this.prepScale = prepScale;   // extra movement multiplier while in jump view
     this.beat = beat;       // monotonic world beat clock (never reset)
@@ -613,7 +614,7 @@ export class Sim {
     this.emit('beat', { n: k });
     if (this.state === 'play' && p.mode !== 'dead') {
       if (this.skipCreep > 0) this.skipCreep--; // an off-beat 'slow' move: no creep while it lasts
-      else this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
+      else this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + this.rise));
     }
     // slowfish waking into blowfish
     for (const c of st.creatures) {

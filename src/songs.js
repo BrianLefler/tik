@@ -70,6 +70,16 @@ export function chordMidis(song, deg, octave = 0) {
   return [0, 2, 4, 6].map((k) => degMidi(song, deg + k, octave));
 }
 
+/**
+ * Hysteresis for tempo-driven song changes: a song plays at least this many bars
+ * before the tempo may move it on (landing in a new storm can still switch earlier),
+ * so even a fast tempo rise never flaps between songs. Until then the song simply
+ * follows the tempo past its band.
+ */
+export const MIN_SONG_BARS = 28;
+export function tempoSwitchDue(song, bpm, barsPlayed) {
+  return barsPlayed >= MIN_SONG_BARS && !inRange(song, bpm, 4);
+}
 export function inRange(song, bpm, slack = 0) {
   return bpm >= song.range[0] - slack && bpm <= song.range[1] + slack;
 }

@@ -76,7 +76,9 @@ control, and a change is only clean **on the beat**.
 - Lowfish drift slowly. Slowfish you leave too long wake into blowfish, which sink out of the storm a
   little later (you lose the meal). Armed ones form gates and walls with gaps. Every storm has one
   lane that never arms, and arriving creatures are shoved away from your landing point.
-- The tempo creeps up the longer you play cleanly.
+- The tempo rises the longer you play cleanly: by default +0.5% per beat (from 84 BPM it passes 100
+  in about 35 beats and reaches the 170 BPM cap in about 140). **Tempo rise** in the settings sets it
+  from 0 (steady) to 1.5% per beat. Dying starts the tempo over.
 
 ## Music
 
@@ -96,8 +98,9 @@ so the music *is* the beat: the kick lands on every beat in every section.
 - Each song runs intro (16 bars) → groove (32) → build (16) → drop (32) → breakdown (16), then loops
   from the groove with variations (call-and-answer phrases, alternate bass bars, drum fills at every
   section end, octave doubling in later drops).
-- Songs are chosen by tempo. When the tempo creeps (or a flounder drops it) out of the song's band, the
-  next song comes in on a bar line after a fill and riser. Jump view thins the arrangement; the flight
+- Songs are chosen by tempo. When the tempo rises (or a flounder drops it) out of the song's band, the
+  next song comes in on a bar line after a fill and riser, but never before the song has had 28 bars:
+  with a fast rise a song follows the tempo past its band rather than flapping between songs. Jump view thins the arrangement; the flight
   gets a riser and a high-pass sweep; **landing is the drop**: the current song jumps to its drop, or a
   new storm gets a new song after about 40 bars. Death and winning have their own stingers.
 - Game sounds are part of the music: eating plays a note from the current chord on the next 16th
@@ -132,6 +135,7 @@ scale step down (phones start one step down), and step back up when there is hea
   from 0.5 to 4 in steps of 0.25. Default 2. It never changes the tempo.
 - `?prep=X` sets an extra movement multiplier that applies only in jump view, from 1 to 3. Default 1.
 - `?offbeat=slow|flounder` sets what an off-beat move does (see above). Default `slow`.
+- `?rise=X` sets the tempo rise in % per beat, 0 to 1.5. Default 0.5.
 - `?track=N` pins song N (1–7, in the order of `src/songs.js`); automatic song changes stop. N still skips.
 
 Settings changed in the panel take effect immediately and are saved in localStorage (`tik.*` keys).
