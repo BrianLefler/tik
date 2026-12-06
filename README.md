@@ -19,24 +19,31 @@ served over HTTP; opening `index.html` as a `file://` URL won't load the ES modu
 
 Every storm is a whirlpool of cloud lanes. Each lane (stream) is its own band of streaky cloud
 flowing in its current's direction, and it carries you along with it. Direction is colour, everywhere:
-**warm amber / ochre lanes flow clockwise, cool teal / steel-blue lanes flow counter-clockwise**.
+**warm amber / ochre lanes flow clockwise, cool slate / teal-grey lanes flow counter-clockwise**.
 Where opposite currents meet, their edges roll up into billows. Currents never reverse. Your lane glows
 a little brighter. Changing lanes is your only
-control, and a change only works **on the beat**.
+control, and a change is only clean **on the beat**.
 
 | Action | Keyboard | Touch / mouse |
 | --- | --- | --- |
-| Swim outward one stream | ↑ / W (also → / D in orbit and fixed view) | tap the top half |
-| Swim inward one stream | ↓ / S (also ← / A in orbit and fixed view) | tap the bottom half |
-| Forward view: move to the lane on that side of the screen (the eye's side = inward) | ← / A, → / D | tap the left / right half |
+| Swim outward one stream | ↑ / W (also → / D in orbit and fixed view) | orbit / fixed view: tap the top half |
+| Swim inward one stream | ↓ / S (also ← / A in orbit and fixed view) | orbit / fixed view: tap the bottom half |
+| Forward view (default): move to the lane on that side of the screen (the eye's side = inward) | ← / A, → / D | tap the left / right half |
 | Cycle camera (forward / orbit / fixed) | C | CAM button |
-| Settings (camera, game speed, launch-prep speed, audio offset) | Esc | ⚙ button |
+| Settings (camera, off-beat moves, game speed, launch-prep speed, audio offset) | Esc | ⚙ button |
 | Mute | M | SOUND button |
 | Next song | N | — |
 | Audio offset ±10 ms (if the beat feels late, e.g. Bluetooth) | [ / ] | — |
 
-- An **on-beat** move glides you to the next stream. An **off-beat** move makes you flounder: you
-  thrash, end up back where you started, and the tempo (and with it the whole world) drops by about 25%.
+- An **on-beat** move glides you quickly to the next stream and builds your combo. What an **off-beat**
+  move does is a setting (**Off-beat moves**):
+  - **Slow** (default): the move still happens, but slowly. The shark labours across for a full beat
+    (no surge, a muffled dip in the music), you can't move again until it lands, collisions still count,
+    your combo resets, and the tempo skips its creep on that beat (it never drops). From the outer
+    stream you drift slowly into jump view; an off-beat leap winds up for one beat before it goes (so
+    the aim has moved on), and an off-beat cancel is a slow glide back.
+  - **Flounder**: the classic punishment. You thrash for about 1.5 beats, end up back where you started,
+    and the tempo (and with it the whole world) drops by about 25%, with a tape-sag in the music.
   Waiting is always safe.
 - **Green** glow is food: sleeping blowfish, and rival sharks smaller than you. **Red** is lethal:
   armed blowfish, and rival sharks bigger than you. Sleeping blowfish wake and arm themselves if you
@@ -93,6 +100,17 @@ so the music *is* the beat: the kick lands on every beat in every section.
   arrangement, within ±0.2 dB; peaks below −1.2 dBFS).
 - The song name shows briefly at the top-right edge when it changes. N skips to the next song.
 
+## Phones and tablets
+
+The game is built to be played by touch. In the default forward view, tap the left or right half of
+the screen to move to the lane on that side; in orbit and fixed view, tap the top half to go outward
+and the bottom half to go inward. Buttons and sliders are finger-sized, and the page blocks pinch-zoom,
+double-tap zoom, scrolling, text selection and long-press menus. Audio starts on the first tap (on
+iPhone it plays through the silent switch where Safari allows it; if not, check the switch). Rotating
+the phone re-fits the view, and the layout respects the notch and home-indicator safe areas. Rendering
+resolution adapts: if frames keep taking longer than about 20 ms, the pixel ratio and the cloud render
+scale step down (phones start one step down), and step back up when there is headroom.
+
 ## URL parameters
 
 - `?seed=N` sets a deterministic world seed.
@@ -106,6 +124,7 @@ so the music *is* the beat: the kick lands on every beat in every section.
 - `?speed=X` sets the game speed: a movement multiplier for everything (you, rivals, blowfish, flights),
   from 0.5 to 4 in steps of 0.25. Default 2. It never changes the tempo.
 - `?prep=X` sets an extra movement multiplier that applies only in jump view, from 1 to 3. Default 1.
+- `?offbeat=slow|flounder` sets what an off-beat move does (see above). Default `slow`.
 - `?track=N` pins song N (1–7, in the order of `src/songs.js`); automatic song changes stop. N still skips.
 
 Settings changed in the panel take effect immediately and are saved in localStorage (`tik.*` keys).
@@ -122,7 +141,8 @@ node --test
 The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped in beat-time with
 `step(dtBeats)` and `input(dir, beatTime)`, so it runs in Node. The tests cover:
 
-- rhythm judgement, floundering and tempo
+- rhythm judgement and tempo; both off-beat modes: slow moves (full-beat glide, input lock, combo reset,
+  no tempo creep, slow drift into jump view, one-beat launch wind-up, slow cancel) and floundering
 - eating, waking blowfish (and woken blowfish sinking away), fixed current directions
 - death and restart, and starvation
 - jump view, cancelling and launching. Every launch must land in another storm (straight line, or the

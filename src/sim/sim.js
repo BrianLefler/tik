@@ -84,8 +84,9 @@ export function makeShark(role, ring, angle, size) {
 }
 
 export class Sim {
-  constructor({ seed = 1, beat = 0, speedScale = CFG.defaultSpeedScale, prepScale = CFG.defaultPrepScale } = {}) {
+  constructor({ seed = 1, beat = 0, speedScale = CFG.defaultSpeedScale, prepScale = CFG.defaultPrepScale, offbeatMode = CFG.offbeatMode } = {}) {
     this.seed = seed >>> 0;
+    this.offbeatMode = offbeatMode; // 'slow' | 'flounder': what an off-beat move does
     this.speedScale = speedScale; // global movement multiplier (not the tempo)
     this.prepScale = prepScale;   // extra movement multiplier while in jump view
     this.beat = beat;       // monotonic world beat clock (never reset)
@@ -126,9 +127,10 @@ export class Sim {
     this.visited = new Set();
     this.state = 'play'; // play | won
     this.lastMoveBeat = -999;
+    this.skipCreep = false;
     this.player = {
       mode: 'stream', ring: 1, r: ringRadiusN(1), angle: Math.PI / 2, glide: null,
-      flounder: null, deadT: 0, cause: null, x: 0, y: 0, hx: 1, hy: 0, flight: null,
+      flounder: null, windup: null, deadT: 0, cause: null, x: 0, y: 0, hx: 1, hy: 0, flight: null,
     };
     const first = this.world.cell(0, 0);
     this.activeId = first.id;
@@ -274,13 +276,19 @@ export class Sim {
     const p = this.player;
     if (this.state !== 'play') return null;
     if (p.mode === 'flounder' || p.mode === 'flight' || p.mode === 'dead') return null;
+    if ((p.glide && p.glide.slow) || p.windup) return null; // a slow move must finish first
     const j = this.judge(beatTime);
     if (j.ok && j.nearest === this.lastMoveBeat) return null; // one move per beat
     const storm = this.activeStorm;
     if (!j.ok) {
       this.misses++;
-      this.startFlounder(dir);
-      this.emit('judge', { grade: 'miss', off: j.off, dir });
+      if (this.offbeatMode === 'flounder') {
+        this.startFlounder(dir);
+        this.emit('judge', { grade: 'miss', off: j.off, dir });
+      } else {
+        this.emit('judge', { grade: 'slow', off: j.off, dir });
+        this.slowMove(dir);
+      }
       return j;
     }
     this.lastMoveBeat = j.nearest;
@@ -319,10 +327,38 @@ export class Sim {
     this.emit('flounder', { dir });
   }
 
-  cancelJump() {
+  /**
+   * 'slow' mode off-beat move: not a failure, just sluggish. The lane change
+   * takes a full beat (no input until it lands), the combo resets and the tempo
+   * skips its creep on the coming beat. A launch winds up for a beat first.
+   */
+  slowMove(dir) {
     const p = this.player;
     const storm = this.activeStorm;
-    startGlide(p, storm, storm.n - 1);
+    this.combo = 0;
+    this.skipCreep = true;
+    const dur = CFG.slowGlideBeats;
+    if (p.mode === 'jump') {
+      if (dir > 0) { p.windup = { t: 0 }; this.emit('windup', {}); }
+      else { this.cancelJump(dur); p.glide.slow = true; }
+      this.emit('slow', { dir });
+      return;
+    }
+    const from = p.glide ? p.glide.toRing : p.ring;
+    const to = from + dir;
+    if (to < 0) { this.emit('bump', { dir }); return; }
+    startGlide(p, storm, Math.min(to, storm.n), dur);
+    p.glide.slow = true;
+    p.mode = 'glide';
+    this.emit('slow', { dir });
+    if (to >= storm.n) this.emit('jumpEnter', { storm: storm.id });
+    else this.emit('move', { dir, ring: to, slow: true });
+  }
+
+  cancelJump(dur = CFG.glideBeats) {
+    const p = this.player;
+    const storm = this.activeStorm;
+    startGlide(p, storm, storm.n - 1, dur);
     p.mode = 'glide';
     this.emit('jumpCancel', {});
   }
@@ -406,6 +442,11 @@ export class Sim {
       case 'jump':
         advanceMover(p, storm, CFG.playerSpeed * ms, dt, this.beat);
         [p.x, p.y] = moverXY(p, storm);
+        if (p.windup) {
+          // off-beat launch in 'slow' mode: it still goes, a beat late (the aim has moved on)
+          p.windup.t += dt;
+          if (p.windup.t >= CFG.windupBeats - 1e-9) { p.windup = null; this.launch(); }
+        }
         break;
       case 'flounder': {
         const f = p.flounder;
@@ -527,7 +568,7 @@ export class Sim {
   die(cause, by) {
     const p = this.player;
     if (p.mode === 'dead') return;
-    p.mode = 'dead'; p.deadT = 0; p.cause = cause; p.glide = null; p.flounder = null;
+    p.mode = 'dead'; p.deadT = 0; p.cause = cause; p.glide = null; p.flounder = null; p.windup = null;
     this.combo = 0;
     this.totalDeaths++;
     this.emit('death', { cause, x: p.x, y: p.y, by: by ? by.id : null });
@@ -551,7 +592,8 @@ export class Sim {
     const st = storm.state;
     this.emit('beat', { n: k });
     if (this.state === 'play' && p.mode !== 'dead') {
-      this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
+      if (this.skipCreep) this.skipCreep = false; // an off-beat 'slow' move: no creep this beat
+      else this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
     }
     // blowfish waking
     for (const c of st.creatures) {

@@ -14,6 +14,8 @@ export class HUD {
     this.lastCombo = -1;
     this.lastHunger = -1;
     const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    this.touch = touch;
+    this.sides = false; // set by main: forward view maps taps to screen sides
     this.up = touch ? '<b>tap top</b>' : '<b>↑</b>';
     this.down = touch ? '<b>tap bottom</b>' : '<b>↓</b>';
     this.tut = { moved: false, ate: false, jumpHint: false, jumped: false, startBeat: null };
@@ -99,15 +101,19 @@ export class HUD {
     const t = this.tut;
     if (t.startBeat === null) t.startBeat = sim.beat;
     const inFirst = sim.activeId === '0,0' && sim.visited.size === 1;
+    const sides = this.touch && this.sides;
+    const up = sides ? '<b>tap the outer side</b>' : this.up, down = sides ? 'the inner side' : this.down;
     if (sim.state === 'won' || p.mode === 'dead' || p.mode === 'flight') hint = '';
     else if (p.mode === 'jump') hint = this.tut.jumped ? ''
-      : `Aim with your nose: ${this.up} on the beat to leap · ${this.down} back`;
+      : `Aim with your nose: ${up} on the beat to leap · ${down} back`;
     else if (inFirst) {
       const n = sim.activeStorm.state.creatures.filter((c) => c.kind === 'fish' && c.state === 'rest').length;
-      if (!t.moved) hint = `${this.up} / ${this.down} <b>on the beat</b> to switch streams`;
+      if (!t.moved) hint = sides ? '<b>Tap a side on the beat</b> to switch to the stream on that side' : `${this.up} / ${this.down} <b>on the beat</b> to switch streams`;
       else if (!t.ate) hint = 'Eat <span class="g">green</span>. Avoid <span class="r">red</span>.';
-      else if (n > 0 && sim.beat - t.startBeat < 70) hint = 'Off-beat = flounder &amp; slowdown. Waiting is safe.';
-      else hint = `From the <b>outer</b> stream, ${this.up} on the beat to leap`;
+      else if (n > 0 && sim.beat - t.startBeat < 70) hint = sim.offbeatMode === 'flounder'
+        ? 'Off-beat = flounder &amp; slowdown. Waiting is safe.'
+        : 'Off-beat = a slow, heavy move and no combo. Waiting is safe.';
+      else hint = sides ? 'From the <b>outer</b> stream, tap the outer side on the beat to leap' : `From the <b>outer</b> stream, ${this.up} on the beat to leap`;
     }
     if (hint !== this.lastHint) {
       this.lastHint = hint;

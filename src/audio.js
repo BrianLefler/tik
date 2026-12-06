@@ -150,6 +150,22 @@ export class Music {
     return this.ctx.createPeriodicWave(re, im);
   }
 
+  /**
+   * Call from inside a user gesture (tap / key): resumes a suspended or
+   * iOS-"interrupted" context and plays a silent buffer, which is what unlocks
+   * audio output on iOS Safari.
+   */
+  unlock() {
+    const c = this.ctx;
+    if (c.state !== 'running' && c.resume) c.resume();
+    if (this.unlocked) return;
+    this.unlocked = true;
+    try {
+      const b = c.createBuffer(1, 1, c.sampleRate);
+      const s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(0);
+    } catch { /* ignore */ }
+  }
+
   setMuted(m) {
     this.muted = m;
     this.out.gain.setTargetAtTime(m ? 0 : 1, this.ctx.currentTime, 0.05);
@@ -751,6 +767,28 @@ export class Music {
         this.whoosh(now, e.dir > 0 ? 700 : 2600, e.dir > 0 ? 2600 : 700, 0.2, e.grade === 'perfect' ? 0.07 : 0.045, 'bandpass', 1.5);
         break;
       case 'flounder': this.flounder(spb); break;
+      case 'slow': {
+        // off-beat in 'slow' mode: no tape-sag; the music ducks and muffles for a beat
+        // while a heavy, low wallow sounds under it
+        const lp = this.toneLP.frequency;
+        lp.cancelScheduledValues(now);
+        lp.setValueAtTime(Math.max(200, Math.min(18000, lp.value)), now);
+        lp.exponentialRampToValueAtTime(650, now + 0.06);
+        lp.exponentialRampToValueAtTime(Math.min(18000, this.L ? this.L.bright : 18000), now + spb * 1.1);
+        const mg = this.musicGain.gain;
+        mg.cancelScheduledValues(now); mg.setValueAtTime(mg.value, now);
+        mg.linearRampToValueAtTime(0.72, now + 0.05); mg.linearRampToValueAtTime(1, now + spb);
+        const o = this.ctx.createOscillator(); o.type = 'triangle';
+        o.frequency.setValueAtTime(mtof(song.tonic - 12), now); o.frequency.exponentialRampToValueAtTime(mtof(song.tonic - 17), now + spb);
+        const g = this.perc(now, 0.1, spb, 0.06);
+        const f = this.filt('lowpass', 500, 1);
+        o.connect(f).connect(g).connect(this.sfx); this.run(o, now, now + spb + 0.1);
+        break;
+      }
+      case 'windup':
+        // a one-beat wind-up before an off-beat launch: a tensing upward sweep
+        this.whoosh(now, 200, 1800, spb, 0.1, 'bandpass', 3);
+        break;
       case 'eat': {
         // a key-quantised note on the next 16th, climbing with a run of meals
         if (sim.beat - this.lastEatBeat > 8) this.eatRun = 0;

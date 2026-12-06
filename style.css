@@ -11,7 +11,10 @@ html, body {
   margin: 0; height: 100%; overflow: hidden; background: #120d0b; color: var(--ink);
   font-family: "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
   -webkit-user-select: none; user-select: none; touch-action: none; -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none; overscroll-behavior: none; -webkit-text-size-adjust: 100%;
 }
+.ios-only { display: none; }
+body.ios .ios-only { display: block; }
 #app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .hidden { display: none !important; }
 
@@ -158,4 +161,14 @@ html, body {
 .row-hint { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
 .seg { display: flex; gap: 6px; margin-top: 8px; }
 .seg .pill.on { border-color: var(--cyan); color: var(--cyan); background: rgba(80, 200, 230, 0.12); }
-#settings input[type=range] { width: 100%; margin-top: 8px; accent-color: #7fe6f5; }
+#settings input[type=range] { width: 100%; margin-top: 8px; accent-color: #7fe6f5; touch-action: none; }
+#settings .sheet { max-height: calc(100dvh - 24px); overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain;
+  padding-bottom: max(22px, env(safe-area-inset-bottom)); }
+.seg .pill { flex: 1; }
+/* phones and tablets: finger-sized targets */
+@media (pointer: coarse) {
+  .pill { min-height: 44px; min-width: 44px; font-size: 12px; padding: 10px 14px; }
+  #hud-buttons .pill { min-width: 48px; }
+  #settings input[type=range] { height: 40px; }
+  .row-label { margin-top: 20px; }
+}

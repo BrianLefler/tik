@@ -4,8 +4,8 @@ import { ringRadiusN } from '../src/sim/world.js';
 import { mulberry32 } from '../src/sim/rng.js';
 
 /** Build a hand-made storm far from the origin and drop the player into it. */
-export function arena({ seed = 1, n = 5, dirs, creatures = [], ring = 0, angle = 0 } = {}) {
-  const sim = new Sim({ seed });
+export function arena({ seed = 1, n = 5, dirs, creatures = [], ring = 0, angle = 0, offbeatMode } = {}) {
+  const sim = new Sim({ seed, offbeatMode });
   const i = 50, j = 50;
   const outerR = ringRadiusN(n - 1);
   const storm = {

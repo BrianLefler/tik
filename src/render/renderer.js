@@ -54,6 +54,11 @@ const GradeShader = {
     }`,
 };
 
+// adaptive quality levels: [max pixel ratio, cloud render scale]
+const QUALITY = [
+  { pr: 2, cloud: 0.7 }, { pr: 1.5, cloud: 0.6 }, { pr: 1.25, cloud: 0.5 }, { pr: 1, cloud: 0.42 }, { pr: 0.85, cloud: 0.34 },
+];
+
 /** keep a creature's contact shadow on the cloud deck whatever its height and scale */
 function groundShadow(m) {
   if (!m.shadow) return;
@@ -89,6 +94,9 @@ export class Renderer {
     this.clouds = createClouds();
     this.cloudRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
     this.cloudScale = 0.7;
+    // phones start one step down; adaptQuality() moves from there
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    this.qualityLevel = coarse ? 1 : 0;
     this.scene.background = this.cloudRT.texture;
 
     // post
@@ -123,11 +131,35 @@ export class Renderer {
     this.jumpFx = 0;
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    // phones: the new size settles a moment after an orientation change
+    window.addEventListener('orientationchange', () => setTimeout(() => this.resize(), 250));
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', () => this.resize());
+  }
+
+  /**
+   * Adaptive resolution: if frames keep taking longer than ~20 ms, step down the
+   * pixel ratio and the cloud render scale; step back up when there is headroom.
+   */
+  adaptQuality(dt) {
+    if (!(dt > 0) || dt > 0.25) return; // tab switches and hitches don't count
+    this.frameMs = this.frameMs ? this.frameMs + (dt * 1000 - this.frameMs) * 0.05 : dt * 1000;
+    this.qTimer = (this.qTimer || 0) + dt;
+    const slow = this.frameMs > 20, fast = this.frameMs < 12;
+    if (!slow && !fast) { this.qTimer = 0; return; }
+    if (slow && this.qTimer > 1.5 && this.qualityLevel < QUALITY.length - 1) {
+      // too slow again right after stepping up: settle here, no more stepping up
+      if (this.qUpped) this.qLocked = true;
+      this.qualityLevel++; this.qTimer = -1.5; this.frameMs = 16.7; this.qUpped = false; this.resize(); // let the new level show before judging it
+    } else if (fast && this.qTimer > 10 && this.qualityLevel > 0 && !this.qLocked) {
+      this.qualityLevel--; this.qTimer = 0; this.qUpped = true; this.resize();
+    }
   }
 
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
-    const pr = Math.min(window.devicePixelRatio || 1, 2);
+    const q = QUALITY[this.qualityLevel || 0];
+    this.cloudScale = q.cloud;
+    const pr = Math.min(window.devicePixelRatio || 1, q.pr);
     this.gl.setPixelRatio(pr);
     this.gl.setSize(w, h);
     this.composer.setPixelRatio(pr);
@@ -177,6 +209,7 @@ export class Renderer {
           break;
         case 'judge':
           if (e.grade === 'miss') break;
+          if (e.grade === 'slow') { this.wallow = 1; break; } // off-beat in 'slow' mode: no surge, no vapour
           {
             // a good move: the shark surges and banks with a burst of vapour and a seam flash
             const k = e.grade === 'perfect' ? 1 : 0.55;
@@ -235,6 +268,7 @@ export class Renderer {
    * @param playing whether the game is running (title screen = idle camera)
    */
   render(sim, dt, dtBeats, beat, playing) {
+    this.adaptQuality(dt);
     this.time += dt;
     this.flowTime += dtBeats * 0.11;
     const p = sim.player;
@@ -512,7 +546,10 @@ export class Renderer {
       const yaw = Math.atan2(dy, dx);
       e.yaw += angDiff(e.yaw, yaw) * Math.min(1, dt * 12);
     }
-    const thrash = p.mode === 'flounder' ? Math.sin(this.time * 30) * 0.6 : 0;
+    // a slow (off-beat) move: the shark labours across, rolling and wallowing; a wind-up coils it
+    const slow = !!(p.glide && p.glide.slow);
+    this.wallow = slow ? Math.min(1, (this.wallow || 0) + dt * 6) : (this.wallow || 0) * Math.exp(-dt * 4);
+    const thrash = p.mode === 'flounder' ? Math.sin(this.time * 30) * 0.6 : Math.sin(this.time * 5.5) * 0.22 * this.wallow;
     this.surge = (this.surge || 0) * Math.exp(-dt * 5);
     this.seamFlash = (this.seamFlash || 0) * Math.exp(-dt * 4);
     // seen from jump-view altitude the shark grows so its nose stays a readable aiming cue
@@ -525,7 +562,8 @@ export class Renderer {
     groundShadow(m);
     m.root.rotation.y = e.yaw + thrash;
     const lean = p.glide ? (p.glide.toR > p.glide.fromR ? -1 : 1) * Math.sin(Math.PI * p.glide.t) : 0;
-    this.animateShark(m, beat, lean * 0.8, p.mode === 'flounder' ? 2.2 : 1);
+    this.animateShark(m, beat, lean * 0.8 + Math.sin(this.time * 4) * 0.5 * this.wallow, p.mode === 'flounder' ? 2.2 : p.windup ? 2.6 : 1 - 0.55 * this.wallow);
+    m.body.rotation.z = p.windup ? 0.25 * Math.min(1, p.windup.t * 3) : 0; // nose up, coiling for the leap
     const jumpGlow = p.mode === 'jump' || p.mode === 'flight' ? 1.3 : 1;
     // seams flash on every beat (the in-world metronome) and harder after a good move
     m.glow.color.copy(ACCENT.player).multiplyScalar(jumpGlow * (0.55 + 0.75 * Math.exp(-frac * 7) + 0.9 * this.seamFlash));

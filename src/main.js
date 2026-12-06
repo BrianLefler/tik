@@ -58,6 +58,7 @@ const segCam = [...document.querySelectorAll('#seg-cam [data-cam]')];
 function setCam(mode) {
   if (!CAMS.includes(mode)) mode = 'forward';
   renderer.camMode = mode;
+  hud.sides = mode === 'forward';
   store.set('camera', mode); // new key: forward became the default in round 4
   for (const b of camBtns) b.textContent = 'CAM: ' + mode.toUpperCase();
   for (const b of segCam) b.classList.toggle('on', b.dataset.cam === mode);
@@ -71,13 +72,26 @@ const num = (v, lo, hi, def) => { const x = parseFloat(v); return Number.isFinit
 const settings = {
   speed: num(params.get('speed') ?? store.get('speed'), 0.5, 4, 2),
   prep: num(params.get('prep') ?? store.get('prep'), 1, 3, 1),
+  offbeat: ['slow', 'flounder'].includes(params.get('offbeat')) ? params.get('offbeat')
+    : ['slow', 'flounder'].includes(store.get('offbeat')) ? store.get('offbeat') : 'slow',
 };
+const segOff = [...document.querySelectorAll('#seg-offbeat [data-offbeat]')];
+const OFFBEAT_HINT = {
+  slow: 'An off-beat move still happens, slowly (a full beat, no input meanwhile). Your combo resets and the tempo holds.',
+  flounder: 'An off-beat move fails: you flounder in place for a moment and the tempo drops by about a quarter.',
+};
+for (const b of segOff) {
+  b.addEventListener('pointerdown', (e) => { e.stopPropagation(); settings.offbeat = b.dataset.offbeat; store.set('offbeat', settings.offbeat); applySettings(); });
+}
 const rngSpeed = document.getElementById('rng-speed');
 const rngPrep = document.getElementById('rng-prep');
 const rngLat = document.getElementById('rng-latency');
 function applySettings() {
   sim.speedScale = settings.speed;
   sim.prepScale = settings.prep;
+  sim.offbeatMode = settings.offbeat;
+  for (const b of segOff) b.classList.toggle('on', b.dataset.offbeat === settings.offbeat);
+  document.getElementById('hint-offbeat').textContent = OFFBEAT_HINT[settings.offbeat];
   rngSpeed.value = settings.speed; rngPrep.value = settings.prep;
   document.getElementById('val-speed').textContent = settings.speed + '×';
   document.getElementById('val-prep').textContent = settings.prep + '×';
@@ -129,11 +143,14 @@ function start() {
   hud.showTitle(false);
   if (!opt.mute) {
     try {
+      // iOS: play through the silent switch like a game, not like a ringtone (Safari 16.4+)
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older browsers */ }
       const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
       ctx.resume();
       music = new Music(ctx, { track: opt.track, onTrack: (name) => hud.showTrack(name) });
       clock.useAudio(ctx);
       clock.chainLatency = music.chainLatency;
+      music.unlock();
     } catch (e) {
       console.warn('Audio unavailable, running silent', e);
     }
@@ -146,7 +163,7 @@ function start() {
 }
 
 function newRun() {
-  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep });
+  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat });
   bot = opt.autoplay ? new Bot() : null;
   renderer.clearModels();
   renderer.cam.init = false;
@@ -167,6 +184,14 @@ function move(dir) {
   syncSim();
   sim.input(dir);
 }
+// audio unlock (iOS Safari needs it inside a real gesture; also recovers an "interrupted" context)
+for (const ev of ['pointerdown', 'touchend', 'keydown']) window.addEventListener(ev, () => { if (music) music.unlock(); }, { passive: true, capture: true });
+// no long-press menus or gesture zoom on phones
+window.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('dblclick', (e) => e.preventDefault());
+if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) document.body.classList.add('ios');
+
 window.addEventListener('keydown', (e) => {
   if (e.repeat || e.metaKey || e.ctrlKey) return;
   if (e.target && e.target.tagName === 'INPUT') return;

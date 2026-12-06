@@ -24,8 +24,8 @@ test('world generation is deterministic and the first storm is small', () => {
   }
 });
 
-test('(a) on-beat moves change streams; off-beat moves flounder and drop tempo', () => {
-  const { sim } = arena({ n: 5, ring: 2 });
+test('(a) on-beat moves change streams; in flounder mode off-beat moves flounder and drop tempo', () => {
+  const { sim } = arena({ n: 5, ring: 2, offbeatMode: 'flounder' });
   sim.bpm = 120;
   sim.step(1);
   sim.input(1, sim.beat + 0.05); // slightly late but inside the window
@@ -213,8 +213,8 @@ test('(e) jump view: enter, cancel, enter, launch → always lands in another st
   assert.ok(flights[flights.length >> 1] <= 8, `median flight ${flights}`);
 });
 
-test('(e) off-beat outward from the outer stream is a stumble, not a jump', () => {
-  const { sim } = arena({ n: 3, ring: 2 });
+test('(e) flounder mode: off-beat outward from the outer stream is a stumble, not a jump', () => {
+  const { sim } = arena({ n: 3, ring: 2, offbeatMode: 'flounder' });
   sim.step(0.5);
   sim.input(1, sim.beat);
   assert.equal(sim.player.mode, 'flounder');
@@ -300,6 +300,76 @@ test('win screen stats are reported', () => {
   assert.ok(win);
   assert.equal(sim.state, 'won');
   assert.ok(win.seconds > 0 && win.storms >= 1);
+});
+
+test('slow mode (default): an off-beat move happens slowly, resets the combo, keeps the tempo', () => {
+  assert.equal(CFG.offbeatMode, 'slow');
+  const { sim } = arena({ n: 5, ring: 2 });
+  assert.equal(sim.offbeatMode, 'slow');
+  sim.bpm = 120;
+  sim.step(1);
+  sim.input(1, sim.beat); // on the beat: builds a combo
+  sim.step(1);
+  assert.equal(sim.combo, 1);
+  sim.step(0.5);
+  const bpm = sim.bpm;
+  sim.drainEvents();
+  sim.input(1, sim.beat); // off-beat
+  const ev = sim.drainEvents();
+  assert.ok(ev.some((e) => e.type === 'judge' && e.grade === 'slow'));
+  assert.ok(!ev.some((e) => e.type === 'flounder'));
+  assert.equal(sim.combo, 0);
+  assert.equal(sim.misses, 1);
+  assert.equal(sim.bpm, bpm, 'no tempo drop');
+  assert.equal(sim.player.mode, 'glide');
+  assert.ok(sim.player.glide.slow && sim.player.glide.dur === CFG.slowGlideBeats);
+  // no new input until the slow glide lands, on the beat or not
+  sim.step(0.5);
+  assert.equal(sim.input(1, sim.beat), null);
+  assert.equal(sim.bpm, bpm, 'the tempo skips its creep on that beat');
+  sim.step(0.45);
+  assert.equal(sim.player.mode, 'glide', 'still gliding after most of a beat');
+  sim.step(0.1);
+  assert.equal(sim.player.mode, 'stream');
+  assert.equal(sim.player.ring, 4, 'the lane change happened');
+  sim.step(0.45);
+  assert.ok(sim.bpm > bpm, 'creep resumes');
+  assert.ok(sim.input(-1, sim.beat).ok, 'moves allowed again');
+});
+
+test('slow mode: off-beat at the edge drifts into jump view; off-beat launch winds up a beat; off-beat cancel is slow', () => {
+  const { sim } = arena({ n: 3, ring: 2 });
+  sim.step(0.5);
+  sim.drainEvents();
+  sim.input(1, sim.beat);
+  assert.ok(sim.drainEvents().some((e) => e.type === 'jumpEnter'));
+  sim.step(1.05);
+  assert.equal(sim.player.mode, 'jump');
+  // off-beat outward in jump view: still launches, one beat later
+  sim.step(0.95); // mid-beat again
+  sim.drainEvents();
+  assert.ok(!sim.judge(sim.beat).ok);
+  sim.input(1, sim.beat);
+  assert.equal(sim.player.mode, 'jump');
+  assert.ok(sim.player.windup);
+  sim.step(0.9);
+  assert.equal(sim.player.mode, 'jump', 'winding up');
+  sim.step(0.15);
+  assert.equal(sim.player.mode, 'flight');
+  assert.ok(sim.drainEvents().some((e) => e.type === 'launch'));
+
+  const b = arena({ n: 3, ring: 2 }).sim;
+  b.step(1); b.input(1, b.beat); b.step(1.2);
+  assert.equal(b.player.mode, 'jump');
+  b.step(0.3); b.drainEvents();
+  b.input(-1, b.beat); // off-beat inward: a slow cancel
+  assert.ok(b.drainEvents().some((e) => e.type === 'jumpCancel'));
+  assert.ok(b.player.glide.slow);
+  b.step(0.9);
+  assert.equal(b.player.mode, 'glide');
+  b.step(0.2);
+  assert.equal(b.player.mode, 'stream');
+  assert.equal(b.player.ring, 2);
 });
 
 test('a sloppy "human" bot (off-beat presses, hesitation) still wins', () => {

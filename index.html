@@ -40,14 +40,14 @@
     <h1>TIK</h1>
     <div class="eyebrow subtitle">Do you know the song?</div>
     <div class="controls">
-      <div><b>↑ W → D</b> / tap top half &nbsp;— swim <b>outward</b></div>
-      <div><b>↓ S ← A</b> / tap bottom half — swim <b>inward</b></div>
-      <div class="sub">Move only <b>on the beat</b>. Eat <span class="g">green</span>. Avoid <span class="r">red</span>.</div>
+      <div><b>↑ W</b> swim <b>outward</b> · <b>↓ S</b> swim <b>inward</b></div>
+      <div><b>← A / → D</b> / tap the left or right half — move to the lane on that side</div>
+      <div class="sub">Move <b>on the beat</b> (off-beat moves are slow). Eat <span class="g">green</span>. Avoid <span class="r">red</span>.</div>
       <div class="sub">From the outermost stream, move outward twice to leap to another storm.</div>
     </div>
     <div class="cta" id="cta">tap / press any key to dive</div>
     <div class="title-buttons"><button id="btn-cam-title" class="pill">CAM: ORBIT</button> <button id="btn-settings-title" class="pill">⚙ SETTINGS</button></div>
-    <div class="tiny">C camera · M mute · [ ] audio offset (if the beat feels late)</div>
+    <div class="tiny">C camera · M mute · N next song · [ ] audio offset (if the beat feels late)</div>
   </div>
 </div>
 
@@ -76,6 +76,11 @@
     <div class="seg" id="seg-cam">
       <button data-cam="orbit" class="pill">ORBIT</button><button data-cam="fixed" class="pill">FIXED</button><button data-cam="forward" class="pill">FORWARD</button>
     </div>
+    <div class="row-label">Off-beat moves</div>
+    <div class="seg" id="seg-offbeat">
+      <button data-offbeat="slow" class="pill">SLOW</button><button data-offbeat="flounder" class="pill">FLOUNDER</button>
+    </div>
+    <div class="row-hint" id="hint-offbeat"></div>
     <div class="row-label">Game speed <span id="val-speed">2×</span></div>
     <input type="range" id="rng-speed" min="0.5" max="4" step="0.25" value="2" />
     <div class="row-hint">How far everything moves per beat. The music tempo is unaffected.</div>
@@ -84,6 +89,8 @@
     <div class="row-hint">Extra movement speed while lining up a leap (jump view).</div>
     <div class="row-label">Audio offset <span id="val-latency">0 ms</span> <small>([ / ])</small></div>
     <input type="range" id="rng-latency" min="-200" max="400" step="10" value="0" />
+    <div class="row-hint">If the beat feels late (Bluetooth headphones), raise this until moves land on what you hear.</div>
+    <div class="row-hint ios-only">iPhone/iPad: if there is no sound, check the ring/silent switch and volume, then tap once more.</div>
   </div>
 </div>
 
