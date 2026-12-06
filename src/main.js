@@ -77,8 +77,8 @@ const settings = {
 };
 const segOff = [...document.querySelectorAll('#seg-offbeat [data-offbeat]')];
 const OFFBEAT_HINT = {
-  slow: 'An off-beat move still happens, slowly (a full beat, no input meanwhile). Your combo resets and the tempo holds.',
-  flounder: 'An off-beat move fails: you flounder in place for a moment and the tempo drops by about a quarter.',
+  slow: 'An off-beat move still happens, slowly (two beats, no input meanwhile). Your combo resets and the tempo holds.',
+  flounder: 'An off-beat move fails: you flounder in place for two beats and the tempo drops by about a quarter.',
 };
 for (const b of segOff) {
   b.addEventListener('pointerdown', (e) => { e.stopPropagation(); settings.offbeat = b.dataset.offbeat; store.set('offbeat', settings.offbeat); applySettings(); });

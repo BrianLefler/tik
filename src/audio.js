@@ -9,6 +9,7 @@
 //   sfx ───────────────────────────────────────────────────────────────────────────→ master
 //   master → compressor → makeup → soft limiter → out (mute) → destination
 import { SONGS, FORM_START, sectionAt, chordAt, chordMidis, degMidi, pickSong, inRange } from './songs.js';
+import { CFG } from './sim/config.js';
 
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -720,12 +721,12 @@ export class Music {
 
   flounder(spb) {
     const t = this.ctx.currentTime;
-    this.wowStart = t; this.wowUntil = t + spb * 2;
+    this.wowStart = t; this.wowUntil = t + spb * Math.max(2, CFG.flounderBeats);
     const f = this.tape.frequency;
     f.cancelScheduledValues(t);
     f.setValueAtTime(f.value, t);
     f.exponentialRampToValueAtTime(420, t + 0.12);
-    f.exponentialRampToValueAtTime(18000, t + spb * 1.8);
+    f.exponentialRampToValueAtTime(18000, t + spb * CFG.flounderBeats * 1.1);
     // tape-stop "wow": a sagging copy of the tonic
     const o = this.ctx.createOscillator(); o.type = 'sawtooth';
     o.frequency.setValueAtTime(mtof(this.song.tonic), t); o.frequency.exponentialRampToValueAtTime(mtof(this.song.tonic - 24), t + 0.5);
@@ -768,26 +769,27 @@ export class Music {
         break;
       case 'flounder': this.flounder(spb); break;
       case 'slow': {
-        // off-beat in 'slow' mode: no tape-sag; the music ducks and muffles for a beat
-        // while a heavy, low wallow sounds under it
+        // off-beat in 'slow' mode: no tape-sag; the music ducks and muffles while the
+        // shark labours across, and a heavy, low wallow sounds under it
+        const L = spb * CFG.slowGlideBeats;
         const lp = this.toneLP.frequency;
         lp.cancelScheduledValues(now);
         lp.setValueAtTime(Math.max(200, Math.min(18000, lp.value)), now);
         lp.exponentialRampToValueAtTime(650, now + 0.06);
-        lp.exponentialRampToValueAtTime(Math.min(18000, this.L ? this.L.bright : 18000), now + spb * 1.1);
+        lp.exponentialRampToValueAtTime(Math.min(18000, this.L ? this.L.bright : 18000), now + L * 1.05);
         const mg = this.musicGain.gain;
         mg.cancelScheduledValues(now); mg.setValueAtTime(mg.value, now);
-        mg.linearRampToValueAtTime(0.72, now + 0.05); mg.linearRampToValueAtTime(1, now + spb);
+        mg.linearRampToValueAtTime(0.72, now + 0.05); mg.linearRampToValueAtTime(1, now + L);
         const o = this.ctx.createOscillator(); o.type = 'triangle';
-        o.frequency.setValueAtTime(mtof(song.tonic - 12), now); o.frequency.exponentialRampToValueAtTime(mtof(song.tonic - 17), now + spb);
-        const g = this.perc(now, 0.1, spb, 0.06);
+        o.frequency.setValueAtTime(mtof(song.tonic - 12), now); o.frequency.exponentialRampToValueAtTime(mtof(song.tonic - 17), now + L);
+        const g = this.perc(now, 0.1, L, 0.06);
         const f = this.filt('lowpass', 500, 1);
-        o.connect(f).connect(g).connect(this.sfx); this.run(o, now, now + spb + 0.1);
+        o.connect(f).connect(g).connect(this.sfx); this.run(o, now, now + L + 0.1);
         break;
       }
       case 'windup':
-        // a one-beat wind-up before an off-beat launch: a tensing upward sweep
-        this.whoosh(now, 200, 1800, spb, 0.1, 'bandpass', 3);
+        // the wind-up before an off-beat launch: a tensing upward sweep
+        this.whoosh(now, 200, 1800, spb * CFG.windupBeats, 0.1, 'bandpass', 3);
         break;
       case 'eat': {
         // a key-quantised note on the next 16th, climbing with a run of meals

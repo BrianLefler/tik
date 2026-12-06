@@ -37,12 +37,12 @@ control, and a change is only clean **on the beat**.
 
 - An **on-beat** move glides you quickly to the next stream and builds your combo. What an **off-beat**
   move does is a setting (**Off-beat moves**):
-  - **Slow** (default): the move still happens, but slowly. The shark labours across for a full beat
+  - **Slow** (default): the move still happens, but slowly. The shark labours across for two whole beats
     (no surge, a muffled dip in the music), you can't move again until it lands, collisions still count,
-    your combo resets, and the tempo skips its creep on that beat (it never drops). From the outer
-    stream you drift slowly into jump view; an off-beat leap winds up for one beat before it goes (so
+    your combo resets, and the tempo skips its creep meanwhile (it never drops). From the outer
+    stream you drift slowly into jump view; an off-beat leap winds up for two beats before it goes (no input meanwhile) (so
     the aim has moved on), and an off-beat cancel is a slow glide back.
-  - **Flounder**: the classic punishment. You thrash for about 1.5 beats, end up back where you started,
+  - **Flounder**: the classic punishment. You thrash for two beats, end up back where you started,
     and the tempo (and with it the whole world) drops by about 25%, with a tape-sag in the music.
   Waiting is always safe.
 - **Green** glow is food: sleeping blowfish, and rival sharks smaller than you. **Red** is lethal:
@@ -141,8 +141,8 @@ node --test
 The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped in beat-time with
 `step(dtBeats)` and `input(dir, beatTime)`, so it runs in Node. The tests cover:
 
-- rhythm judgement and tempo; both off-beat modes: slow moves (full-beat glide, input lock, combo reset,
-  no tempo creep, slow drift into jump view, one-beat launch wind-up, slow cancel) and floundering
+- rhythm judgement and tempo; both off-beat modes: slow moves (two-beat glide, input lock, combo reset,
+  no tempo creep, slow drift into jump view, two-beat launch wind-up, slow cancel) and floundering
 - eating, waking blowfish (and woken blowfish sinking away), fixed current directions
 - death and restart, and starvation
 - jump view, cancelling and launching. Every launch must land in another storm (straight line, or the

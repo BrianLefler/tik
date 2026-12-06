@@ -7,8 +7,8 @@ export const CFG = {
   creepPerBeat: 0.0019,      // +0.19% per beat
   flounderDrop: 0.25,        // 'flounder' mode: tempo falls by 25% on an off-beat move
   offbeatMode: 'slow',       // 'slow' (default): off-beat moves happen slowly; 'flounder': stuck, tempo drops
-  slowGlideBeats: 1,         // 'slow' mode: an off-beat lane change takes a full beat
-  windupBeats: 1,            // 'slow' mode: an off-beat launch leaves after this wind-up
+  slowGlideBeats: 2,         // 'slow' mode: an off-beat lane change takes two whole beats
+  windupBeats: 2,            // 'slow' mode: an off-beat launch leaves after a two-beat wind-up
 
   // rhythm judgement
   windowBeats: 0.22,         // +/- fraction of a beat
@@ -19,7 +19,7 @@ export const CFG = {
   ringR0: 3.0,
   ringSpacing: 1.25,
   glideBeats: 0.5,
-  flounderBeats: 1.5,
+  flounderBeats: 2,
   // Speeds below are relative (player = 1). The Sim multiplies all movement by
   // sim.speedScale (default 2) and, in jump view, by sim.prepScale.
   playerSpeed: 1.0,

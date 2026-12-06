@@ -47,13 +47,16 @@ test('(a) on-beat moves change streams; in flounder mode off-beat moves flounder
   assert.ok(Math.abs(sim.bpm - Math.max(CFG.baseBpm, bpmBefore * 0.75)) < 1e-9);
   assert.ok(types(sim).includes('flounder'));
   sim.input(1, Math.round(sim.beat)); // inputs ignored while floundering
-  sim.step(1.6);
+  sim.step(1.5);
+  assert.equal(sim.player.mode, 'flounder', 'stuck for two beats');
+  assert.equal(sim.input(1, Math.round(sim.beat)), null);
+  sim.step(0.6);
   assert.equal(sim.player.mode, 'stream');
   assert.equal(sim.player.ring, 2, 'back in the original stream');
 
   // tempo floors at base
   sim.bpm = CFG.baseBpm + 1;
-  sim.step(0.5);
+  sim.step(0.9); // mid-beat
   sim.input(-1, sim.beat);
   assert.equal(sim.bpm, CFG.baseBpm);
 });
@@ -326,9 +329,11 @@ test('slow mode (default): an off-beat move happens slowly, resets the combo, ke
   // no new input until the slow glide lands, on the beat or not
   sim.step(0.5);
   assert.equal(sim.input(1, sim.beat), null);
-  assert.equal(sim.bpm, bpm, 'the tempo skips its creep on that beat');
+  sim.step(1);
+  assert.equal(sim.input(1, sim.beat), null, 'still locked a beat later');
+  assert.equal(sim.bpm, bpm, 'the tempo skips its creep on those beats');
   sim.step(0.45);
-  assert.equal(sim.player.mode, 'glide', 'still gliding after most of a beat');
+  assert.equal(sim.player.mode, 'glide', 'still gliding after most of two beats');
   sim.step(0.1);
   assert.equal(sim.player.mode, 'stream');
   assert.equal(sim.player.ring, 4, 'the lane change happened');
@@ -337,23 +342,26 @@ test('slow mode (default): an off-beat move happens slowly, resets the combo, ke
   assert.ok(sim.input(-1, sim.beat).ok, 'moves allowed again');
 });
 
-test('slow mode: off-beat at the edge drifts into jump view; off-beat launch winds up a beat; off-beat cancel is slow', () => {
+test('slow mode: off-beat at the edge drifts into jump view; off-beat launch winds up two beats; off-beat cancel is slow', () => {
   const { sim } = arena({ n: 3, ring: 2 });
   sim.step(0.5);
   sim.drainEvents();
   sim.input(1, sim.beat);
   assert.ok(sim.drainEvents().some((e) => e.type === 'jumpEnter'));
-  sim.step(1.05);
+  sim.step(1.9);
+  assert.equal(sim.player.mode, 'glide', 'the slow drift takes two beats');
+  sim.step(0.15);
   assert.equal(sim.player.mode, 'jump');
-  // off-beat outward in jump view: still launches, one beat later
+  // off-beat outward in jump view: still launches, two beats later
   sim.step(0.95); // mid-beat again
   sim.drainEvents();
   assert.ok(!sim.judge(sim.beat).ok);
   sim.input(1, sim.beat);
   assert.equal(sim.player.mode, 'jump');
   assert.ok(sim.player.windup);
-  sim.step(0.9);
+  sim.step(1.9);
   assert.equal(sim.player.mode, 'jump', 'winding up');
+  assert.equal(sim.input(1, Math.round(sim.beat)), null, 'locked during the wind-up');
   sim.step(0.15);
   assert.equal(sim.player.mode, 'flight');
   assert.ok(sim.drainEvents().some((e) => e.type === 'launch'));
@@ -365,7 +373,7 @@ test('slow mode: off-beat at the edge drifts into jump view; off-beat launch win
   b.input(-1, b.beat); // off-beat inward: a slow cancel
   assert.ok(b.drainEvents().some((e) => e.type === 'jumpCancel'));
   assert.ok(b.player.glide.slow);
-  b.step(0.9);
+  b.step(1.9);
   assert.equal(b.player.mode, 'glide');
   b.step(0.2);
   assert.equal(b.player.mode, 'stream');

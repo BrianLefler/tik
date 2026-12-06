@@ -136,7 +136,7 @@ export class Sim {
     this.visited = new Set();
     this.state = 'play'; // play | won
     this.lastMoveBeat = -999;
-    this.skipCreep = false;
+    this.skipCreep = 0; // beats left without tempo creep (after an off-beat 'slow' move)
     this.player = {
       mode: 'stream', ring: 1, r: ringRadiusN(1), angle: Math.PI / 2, glide: null,
       flounder: null, windup: null, deadT: 0, cause: null, x: 0, y: 0, hx: 1, hy: 0, flight: null,
@@ -338,14 +338,14 @@ export class Sim {
 
   /**
    * 'slow' mode off-beat move: not a failure, just sluggish. The lane change
-   * takes a full beat (no input until it lands), the combo resets and the tempo
-   * skips its creep on the coming beat. A launch winds up for a beat first.
+   * takes two whole beats (no input until it lands), the combo resets and the
+   * tempo skips its creep meanwhile. A launch winds up for two beats first.
    */
   slowMove(dir) {
     const p = this.player;
     const storm = this.activeStorm;
     this.combo = 0;
-    this.skipCreep = true;
+    this.skipCreep = Math.ceil(CFG.slowGlideBeats);
     const dur = CFG.slowGlideBeats;
     if (p.mode === 'jump') {
       if (dir > 0) { p.windup = { t: 0 }; this.emit('windup', {}); }
@@ -601,7 +601,7 @@ export class Sim {
     const st = storm.state;
     this.emit('beat', { n: k });
     if (this.state === 'play' && p.mode !== 'dead') {
-      if (this.skipCreep) this.skipCreep = false; // an off-beat 'slow' move: no creep this beat
+      if (this.skipCreep > 0) this.skipCreep--; // an off-beat 'slow' move: no creep while it lasts
       else this.bpm = Math.min(CFG.maxBpm, this.bpm * (1 + CFG.creepPerBeat));
     }
     // blowfish waking
