@@ -877,10 +877,10 @@ test('figure-8: the waist crossing, and where inward moves go instead', () => {
     } else {
       lobeMoves++;
       assert.equal(plan.toRing, n - 2);
-      assert.equal(plan.toLobe, lx < pe.fx ? 0 : 1, 'into the lobe on that side');
+      if (Math.abs(lx - pe.fx) > 1) assert.equal(plan.toLobe, lx < pe.fx ? 0 : 1, 'into the lobe on that side');
       const F = famOf(storm, n - 2, plan.toLobe);
       const [x3, y3] = lanePos(F, ringRadiusN(n - 2), plan.u);
-      assert.ok(Math.hypot(x3 - x, y3 - y) < CFG.ringSpacing * (Math.abs(lx - pe.fx) < 4 ? 2.6 : 1.05), 'into the lane right inside (a little further near the waist)');
+      assert.ok(Math.hypot(x3 - x, y3 - y) < CFG.ringSpacing * (Math.abs(lx - pe.fx) < 3 ? 1.5 : 1.05), `into the lane right inside, never a long glide (${Math.hypot(x3 - x, y3 - y).toFixed(2)})`);
     }
   }
   const stretch = (hops / 400) * pe.P0 / 2;
@@ -905,10 +905,12 @@ test('figure-8: the waist crossing, and where inward moves go instead', () => {
   const head0 = (() => { const [tx, ty] = laneTan(pe, p.angle); return [tx * d, ty * d]; })();
   sim.input(-1, sim.beat);
   assert.ok(p.glide && p.glide.hop, 'an inward move at the waist crosses it');
+  const across = (() => { const [x2, y2] = lanePos(pe, pe.Rout, p.angle); return Math.hypot(x2 - h0[0], y2 - h0[1]); })();
+  assert.ok(across < 2 * (pe.hw + CFG.waistReach) + 0.2, `a short hop straight across (${across.toFixed(2)})`);
+  const head1 = (() => { const [tx, ty] = laneTan(pe, p.angle); return [tx * d, ty * d]; })(); // where it lands
   sim.step(1);
   assert.equal(p.mode, 'stream');
   assert.equal(p.ring, n - 1);
-  const head1 = (() => { const [tx, ty] = laneTan(pe, p.angle); return [tx * d, ty * d]; })();
   assert.ok(head0[0] * head1[0] + head0[1] * head1[1] < -0.5, 'now heading back the other way');
   const side0 = localOf(pe, ...h0)[0] < pe.fx, side1 = localOf(pe, p.x, p.y)[0] < pe.fx;
   void hx0; void hy0; void side0; void side1;
@@ -957,8 +959,9 @@ test('figure-8: inward and outward on both lobes; outward from the outer lane is
   sim.step(1);
   const p = sim.player;
   assert.equal(p.mode, 'jump');
-  assert.ok(Math.abs(locate(pe, p.x, p.y).r - ringRadius(storm, n)) < 1e-6, 'on the launch orbit');
-  const [tx, ty] = laneTan(pe, p.angle);
+  const po = storm.fig8.orbit;
+  assert.ok(Math.abs(locate(po, p.x, p.y).r - ringRadius(storm, n)) < 1e-6, 'on the launch orbit');
+  const [tx, ty] = laneTan(po, p.angle);
   const tg = sim.jumpTarget();
   assert.ok(Math.abs(Math.abs(tg.hx * tx + tg.hy * ty) - 1) < 1e-9, 'tangent launch');
   // flights land on a figure-8's shared outer lane

@@ -31,13 +31,14 @@ storm you are in is a little more articulated than distant ones.
 
 About one storm in seven (never the first) is a **figure-8**: two lobes, each with its own eye and
 its own inner lanes (the lobes can differ in size), wrapped by **one shared outer lane**, an hourglass
-loop round both lobes that pinches to a narrow waist between them. Its flow turns the same way round
-each lobe, so at the waist the loop's two sides run past each other in opposite directions and curl
-up where they touch. Riding the outer lane carries you from one lobe to the other. Along the short
+loop round both lobes, which sit almost touching, like two overlapping circles, so the waist between
+them is short. Its flow turns the same way round each lobe, so at the waist the loop's two sides press
+together running in opposite directions and roll up into a compact knot of curls. Riding the outer lane carries you from one lobe to the other. Along the short
 waist stretch, an inward move hops across to the other side of the same outer lane, heading back
-round the lobe you came from; anywhere else an inward move enters the lobe on that side. Moving
+round the lobe you came from; anywhere else an inward move goes straight in to the nearer lobe's
+outermost inner lane (never a long slide across). Moving
 outward from a lobe's inner lanes returns to the shared lane, and outward from the shared lane is jump
-view as usual (the launch orbit follows the hourglass). Rival sharks use the lobes and the shared lane
+view as usual (the launch orbit is a rounder loop round the same two lobes). Rival sharks use the lobes and the shared lane
 but never hop the waist. Your lane glows
 a little brighter. Changing lanes is your only
 control, and a change is only clean **on the beat**.

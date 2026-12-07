@@ -190,7 +190,9 @@ vec3 laneShade(vec3 base, float dir, float k, float sh, float amt) {
   base *= lum / max(lum0, 0.02);
   vec3 warm = vec3(lum) * vec3(1.26, 0.93, 0.62);
   vec3 cool = vec3(lum) * vec3(0.80, 0.95, 1.05);
-  vec3 c = mix(base, dir < 0.0 ? warm : cool, amt);
+  // (keeping some of the deck's own hue variation, so a lane is never a flat tint)
+  vec3 tint = mix(dir < 0.0 ? warm : cool, base * (dir < 0.0 ? vec3(1.08, 0.97, 0.85) : vec3(0.86, 0.96, 1.1)), 0.35);
+  vec3 c = mix(base, tint, amt);
   // same-direction neighbours: alternate a lighter and a deeper shade
   c *= mod(k, 2.0) > 0.5 ? 1.0 - 0.28 * amt : 1.0 + 0.1 * amt;
   return c * mix(1.0, 0.42 + 0.95 * sh, 0.3 + 0.7 * amt);
@@ -211,14 +213,13 @@ float laneStreak(float ang, float r, float ph, float k, float seed) {
 
 // The lane bands of one storm at lane coordinates (ang, r), composited over col (the
 // deck here). d: offset from the storm centre (for the edge noise). Returns the colour.
-vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float var, float isAct, float T, float kmin, float solid) {
+vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float var, float isAct, float T, float kmin) {
   float laneOut = uR0 + (n - 1.0) * uSp;
   float amt = isAct > 0.5 ? 0.72 : 0.32;
   vec2 wq = d * 0.85 + var * 13.0;
   float tw = noise(wq + vec2(T * 0.25, 0.0)) * 0.2 + noise(wq * 2.9 - vec2(0.0, T * 0.2)) * 0.08;
   float fl0 = (r - uR0) / uSp;
   float flw = fl0 + tw;
-  flw = mix(flw, max(flw, n - 1.42), solid);            // (figure-8 waist: all outer lane between its two sides)
   // the outermost lane dissolves into the deck over a broad, turbulent margin
   float outerT = noise(wq * 0.35 - vec2(T * 0.06, 0.0)) * 0.9 + noise(wq * 1.3 + 7.0) * 0.35;
   if (flw <= kmin - 1.2 || flw >= n + 1.6) return col;
@@ -311,6 +312,32 @@ void arcTest(vec2 l, vec2 c, float R, float a0, float sw, float sg, float s0, in
   if (dist < best.x) best = vec4(dist, s0 + f * R * asw, dot(l - q, vec2(cos(qa), sin(qa)) * sg), sg);
 }
 
+// nearest point on a figure-8 loop round lobe circles Ra (centre at the origin) and Rb
+// (centre at (D, 0)) with waist fillets of radius rho, as in the simulation:
+// returns (distance, arc length, signed outward offset, -), the loop length in P0
+vec4 loopLocate(vec2 lw, float Ra, float Rb, float rho, float D, out float P0, out float fxo) {
+  float fx = (D * D + (Ra + rho) * (Ra + rho) - (Rb + rho) * (Rb + rho)) / (2.0 * D);
+  float fy = sqrt(max(1e-6, (Ra + rho) * (Ra + rho) - fx * fx));
+  float phA = atan(fy, fx);
+  float a2 = atan(fy, -fx), a3 = atan(-fy, fx - D), a4 = atan(-fy, D - fx);
+  float sw1 = 6.2831853 - 2.0 * phA;
+  float sw2 = atan(fy, D - fx) - a2;
+  float sw3 = atan(fy, fx - D) - a3;
+  float sw4 = atan(-fy, -fx) - a4;
+  if (sw2 >= 0.0) sw2 -= 6.2831853;
+  if (sw4 >= 0.0) sw4 -= 6.2831853;
+  if (sw3 <= 0.0) sw3 += 6.2831853;
+  float L1 = Ra * sw1, L2 = rho * abs(sw2), L3 = Rb * sw3, L4 = rho * abs(sw4);
+  vec4 best = vec4(1e9, 0.0, 0.0, 1.0);
+  arcTest(lw, vec2(0.0), Ra, phA, sw1, 1.0, 0.0, best);
+  arcTest(lw, vec2(fx, -fy), rho, a2, sw2, -1.0, L1, best);
+  arcTest(lw, vec2(D, 0.0), Rb, a3, sw3, 1.0, L1 + L2, best);
+  arcTest(lw, vec2(fx, fy), rho, a4, sw4, -1.0, L1 + L2 + L3, best);
+  P0 = L1 + L2 + L3 + L4;
+  fxo = fx;
+  return best;
+}
+
 vec3 figure8(vec3 col, vec2 p, float n, vec4 sb, vec4 se, float T) {
   vec4 sF = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 9, gCell.y), 0);
   vec4 sG = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 10, gCell.y), 0);
@@ -320,43 +347,31 @@ vec3 figure8(vec3 col, vec2 p, float n, vec4 sb, vec4 se, float T) {
   float cr = cos(se.y), sr = sin(se.y);
   vec2 dA = p - sF.xy;
   vec2 l = vec2(cr * dA.x + sr * dA.y, -sr * dA.x + cr * dA.y);   // lobe A at the origin, B on +x
-  float fy = hw + rho;
-  float fx = sqrt((Ra + rho) * (Ra + rho) - fy * fy);
-  float D = fx + sqrt((Rb + rho) * (Rb + rho) - fy * fy);
+  float D = length(sG.xy - sF.xy);
   if (l.x < -Ra - 6.0 || l.x > D + Rb + 6.0 || abs(l.y) > max(Ra, Rb) + 6.0) return col;
   float isAct = sb.y;
   float dirO = laneDir(sb.w, n - 1.0);
-  // the waist: the two sides of the shared lane run past each other in opposite
-  // directions and roll up into Kelvin-Helmholtz curls where they touch
+  float fx = (D * D + (Ra + rho) * (Ra + rho) - (Rb + rho) * (Rb + rho)) / (2.0 * D);
+  // the waist: a compact shear zone where the two sides of the shared lane press
+  // together running opposite ways, rolling up into a few Kelvin-Helmholtz curls
   vec2 wl = l - vec2(fx, 0.0);
-  float nearW = exp(-pow(wl.x / 2.6, 2.0)) * exp(-pow(wl.y / 1.3, 2.0));
+  float nearW = exp(-pow(wl.x / 1.5, 2.0)) * exp(-pow(wl.y / 1.1, 2.0));
   vec2 lw = l;
   if (nearW > 0.01) {
-    float cellL = 1.15;
-    float xs = wl.x - dirO * T * 0.15;
+    float cellL = 0.9;
+    float xs = wl.x - dirO * T * 0.12;
     float ci = floor(xs / cellL);
     float hh = h11(ci * 3.1 + sb.x * 17.0);
     float tc = xs / cellL - ci - 0.5;
     float du = (tc - (hh - 0.5) * 0.3) * cellL;
     float win = smoothstep(0.5, 0.3, abs(tc));
-    float a = 2.4 * dirO * (0.6 + 0.8 * hh) * nearW * win * exp(-(du * du + wl.y * wl.y) / 0.25);
+    float a = 2.4 * dirO * (0.6 + 0.8 * hh) * nearW * win * exp(-(du * du + wl.y * wl.y) / 0.3);
     float c = cos(a), s = sin(a);
     lw += vec2(c * du - s * wl.y - du, s * du + c * wl.y - wl.y);
   }
-  // nearest point on the loop (same arcs and parameter as the simulation)
-  float phA = atan(fy, fx);
-  float a2 = atan(fy, -fx), a3 = atan(-fy, fx - D), a4 = atan(-fy, D - fx);
-  float sw1 = 6.2831853 - 2.0 * phA;
-  float sw2 = atan(fy, D - fx) - a2;
-  float sw3 = atan(fy, fx - D) - a3;
-  float sw4 = atan(-fy, -fx) - a4;
-  float L1 = Ra * sw1, L2 = rho * abs(sw2), L3 = Rb * sw3, L4 = rho * abs(sw4);
-  vec4 best = vec4(1e9, 0.0, 0.0, 1.0);
-  arcTest(lw, vec2(0.0), Ra, phA, sw1, 1.0, 0.0, best);
-  arcTest(lw, vec2(fx, -fy), rho, a2, sw2, -1.0, L1, best);
-  arcTest(lw, vec2(D, 0.0), Rb, a3, sw3, 1.0, L1 + L2, best);
-  arcTest(lw, vec2(fx, fy), rho, a4, sw4, -1.0, L1 + L2 + L3, best);
-  float P0 = L1 + L2 + L3 + L4;
+  // nearest point on the shared lane's loop (same arcs and parameter as the simulation)
+  float P0, fxx;
+  vec4 best = loopLocate(lw, Ra, Rb, rho, D, P0, fxx);
   float tP = 6.2831853 * best.y / P0;
   float rP = laneOut + best.z;
   // lobe coordinates
@@ -370,21 +385,38 @@ vec3 figure8(vec3 col, vec2 p, float n, vec4 sb, vec4 se, float T) {
   float wP = smoothstep(laneOut - uSp * 0.5 - 0.9, laneOut - uSp * 0.5 - 0.3, rP);
   vec3 c = col;
   if (wP < 0.999) {
-    gMd = -kmin * uSp;
-    c = laneBands(col, dl, tL, rL, n, sb.w, sb.x, isAct, T, kmin, 0.0);
+    // each lobe's own lanes, cross-faded where the two lobes meet (no seam at the split)
+    float wA = smoothstep(fx + 1.0, fx - 1.0, l.x);
+    if (wA > 0.001) {
+      vec2 dq = p - sF.xy;
+      gMd = -sF.w * uSp;
+      c = laneBands(col, dq, atan(dq.y, dq.x), length(dq) + sF.w * uSp, n, sb.w, sb.x, isAct, T, sF.w);
+    }
+    if (wA < 0.999) {
+      vec2 dq = p - sG.xy;
+      gMd = -sG.w * uSp;
+      vec3 cB = laneBands(col, dq, atan(dq.y, dq.x), length(dq) + sG.w * uSp, n, sb.w, sb.x, isAct, T, sG.w);
+      c = wA > 0.001 ? mix(cB, c, wA) : cB;
+    }
   }
   if (wP > 0.001) {
     gMd = P0 / 6.2831853 - laneOut;
-    vec3 cp = laneBands(col, dA, tP, rP, n, sb.w, sb.x, isAct, T, n - 1.0, smoothstep(0.12, 0.35, nearW) * step(abs(l.y), hw + 0.6));
+    vec3 cp = laneBands(col, dA, tP, rP, n, sb.w, sb.x, isAct, T, n - 1.0);
     c = mix(c, cp, wP);
   }
-  // launch orbit band (only while you circle it)
-  float ob = exp(-pow((rP - rO) / (uSp * 0.35), 2.0)) * uOrbit * isAct;
+  // launch orbit band (only while you circle it): its own loop with a rounder waist
+  float ob = 0.0, PO = 1.0, tO = 0.0, dO = 0.0;
+  if (uOrbit * isAct > 0.01) {
+    float fxo;
+    vec4 bo = loopLocate(l, Ra + uGap, Rb + uGap, ${CFG.fig8OrbitRho.toFixed(3)}, D, PO, fxo);
+    tO = 6.2831853 * bo.y / PO; dO = bo.z;
+    ob = exp(-pow(dO / (uSp * 0.35), 2.0)) * uOrbit * isAct;
+  }
   if (ob > 0.01) {
     float ph = lanePhase(0, int(n));
-    float Pk = max(4.0, floor((P0 + 6.2831853 * uGap) / 1.9));
-    float u = fract((tP - ph) / 6.2831853) * Pk;
-    float st = pfbm(vec2(u, (rP - rO) / 0.42 + 40.0), Pk);
+    float Pk = max(4.0, floor(PO / 1.9));
+    float u = fract((tO - ph) / 6.2831853) * Pk;
+    float st = pfbm(vec2(u, dO / 0.42 + 40.0), Pk);
     c = mix(c, mix(c, vec3(0.92, 0.95, 1.0), 0.45) * (0.75 + 0.5 * st), 0.45 * ob);
   }
   // an eye in each lobe
@@ -420,6 +452,24 @@ vec3 beltLift(vec3 col, vec2 p, ivec2 c0) {
   return mix(col, g, dk * prox);
 }
 
+// how a storm bends the deck at p: the bands part around its oval (streamlines of flow
+// past an obstacle) and wind into it in the margin (rigid inside, so the lanes keep their
+// grain). c: centre, R: outer reach (semi-major + orbit gap), q: minor / major, ro: orientation.
+vec2 stormWarp(vec2 p, vec2 c, float R, float q, float ro, float dir, float cut) {
+  vec2 d = p - c;
+  float cr = cos(ro), sr = sin(ro);
+  vec2 l = vec2(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
+  l.y /= q;                                                 // stretch to a circle of radius R
+  float rho = length(l) / R;
+  float wind = dir * 0.4 * smoothstep(1.6, 0.85, rho) * cut;
+  l = rot(wind) * l;                                       // sample from upstream: the deck turns with the outer lane
+  float part = (1.0 - 0.5 / max(rho * rho, 1.0)) * cut + (1.0 - cut);
+  l.y *= q;
+  vec2 dw = vec2(cr * l.x - sr * l.y, sr * l.x + cr * l.y);
+  dw.y = mix(dw.y, dw.y * part, smoothstep(0.85, 1.25, rho));
+  return dw - d;
+}
+
 void main() {
   vec2 p = vW;
   float T = uTime;
@@ -435,32 +485,17 @@ void main() {
     if (s.z <= 0.0) continue;
     vec4 sb = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 1, gc.y), 0);
     vec4 se = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 8, gc.y), 0);
-    vec2 d = p - s.xy;
-    float dl = length(d);
-    float cut = smoothstep(uCell * 0.5, uCell * 0.36, dl);   // compact: never reaches past the next cell
-    if (cut <= 0.0) continue;
-    float R = s.z + uGap;                                     // outer reach (semi-major + orbit gap)
-    bool f8 = se.x < 0.0;
-    float ro = f8 ? se.y : se.z;
-    float cr = cos(ro), sr = sin(ro);
-    vec2 l = vec2(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
-    float q;                                                  // minor / major of the outer lane
-    if (f8) {
-      vec4 sF = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 9, gc.y), 0), sG = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 10, gc.y), 0);
-      q = max(0.45, max(sF.z, sG.z) / s.z);
-    } else q = max(0.45, (s.z - se.x + se.y) / s.z);
-    l.y /= q;                                                 // stretch to a circle of radius R
-    float rho = length(l) / R;
     float dir = laneDir(sb.w, sb.z - 1.0);
-    // differential winding in the margin (rigid inside, so the lanes keep their fine grain)
-    float wind = dir * 0.4 * smoothstep(1.6, 0.85, rho) * cut;
-    l = rot(wind) * l;                                       // sample from upstream: the deck turns with the outer lane
-    // the bands part around the oval (streamlines of flow past an obstacle)
-    float part = (1.0 - 0.5 / max(rho * rho, 1.0)) * cut + (1.0 - cut);
-    l.y *= q;
-    vec2 dw = vec2(cr * l.x - sr * l.y, sr * l.x + cr * l.y);
-    dw.y = mix(dw.y, dw.y * part, smoothstep(0.85, 1.25, rho));
-    pw += dw - d;
+    float cut = smoothstep(uCell * 0.5, uCell * 0.36, length(p - s.xy));   // compact: never reaches past the next cell
+    if (cut <= 0.0) continue;
+    if (se.x < 0.0) {
+      // a figure-8: two vortices pressed together, each winding the deck round its own eye
+      vec4 sF = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 9, gc.y), 0), sG = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 10, gc.y), 0);
+      pw += stormWarp(p, sF.xy, sF.z + uGap, 1.0, 0.0, dir, cut);
+      pw += stormWarp(p, sG.xy, sG.z + uGap, 1.0, 0.0, dir, cut);
+    } else {
+      pw += stormWarp(p, s.xy, s.z + uGap, max(0.45, (s.z - se.x + se.y) / s.z), se.z, dir, cut);
+    }
   }
   // wakes: disturbed cloud trailing downstream of the nearest storms
   for (int i = 0; i < ${FLOW_STORMS}; i++) {
@@ -517,7 +552,7 @@ void main() {
     gMd = se.w - uR0;
     float isAct = sb.y;
     float ang = lc.x;                    // ellipse parameter
-    col = laneBands(col, d, ang, r, n, sb.w, sb.x, isAct, T, 0.0, 0.0);
+    col = laneBands(col, d, ang, r, n, sb.w, sb.x, isAct, T, 0.0);
     // ---- launch orbit band: only while you circle it (jump view)
     float dO = r - rO;
     float ob = exp(-pow(dO / (uSp * 0.35), 2.0)) * uOrbit * isAct;

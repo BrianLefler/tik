@@ -86,13 +86,16 @@ export class World {
     // place it so its bounding middle is at (mx, my)
     const ax = mx - (fam.mx - fam.ax), ay = my - (fam.my - fam.ay);
     fam = peanutFamily({ ax, ay, rot, Ra: R(nA), Rb: R(nB), rho: CFG.fig8Rho, hw: CFG.fig8HalfGap, Rout });
+    // the launch orbit: the same two lobe circles one gap further out, with its own
+    // (rounder) waist fillet: a plain offset of the tight outer-lane waist would fold over
+    const orbit = peanutFamily({ ax, ay, rot, Ra: R(nA) + CFG.orbitGap, Rb: R(nB) + CFG.orbitGap, rho: CFG.fig8OrbitRho, D: fam.D, Rout: Rout + CFG.orbitGap });
     const lobe = (cx, cy, nl) => ({ cx, cy, n: nl, minRing: n - nl, fam: { cx, cy, ea: CFG.ringR0, eb: CFG.ringR0, rot: 0, rShift: -(n - nl) * CFG.ringSpacing } });
     const radii = [];
     for (let k = 0; k < n; k++) radii.push(ringRadiusN(k));
     return {
       id: i + ',' + j, i, j, cx: fam.mx, cy: fam.my, n, radii,
       outerR: fam.halfLen, outerB: Math.max(R(nA), R(nB)), rot,
-      fig8: { lobes: [lobe(fam.ax, fam.ay, nA), lobe(fam.bx, fam.by, nB)], peanut: fam },
+      fig8: { lobes: [lobe(fam.ax, fam.ay, nA), lobe(fam.bx, fam.by, nB)], peanut: fam, orbit },
       first: false, dist,
       hue: rng(), spin: rng() < 0.5 ? 1 : -1,
       seedLocal: irange(rng, 0, 1e9),

@@ -191,10 +191,19 @@ export function stormShape(n, q, rot) {
  * at the waist (its two sides' centre lines are 2 hw apart); Rout: the outer lane's
  * nominal lane radius.
  */
-export function peanutFamily({ ax, ay, rot, Ra, Rb, rho, hw, Rout }) {
-  const fy = hw + rho;
-  const fx = Math.sqrt((Ra + rho) ** 2 - fy * fy);
-  const D = fx + Math.sqrt((Rb + rho) ** 2 - fy * fy);
+export function peanutFamily({ ax, ay, rot, Ra, Rb, rho, hw, D, Rout }) {
+  // either the waist half-gap hw is given (and the lobe distance D follows), or D is
+  // (the launch orbit round the same two lobe centres) and the fillet sits where it fits
+  let fx, fy;
+  if (D === undefined) {
+    fy = hw + rho;
+    fx = Math.sqrt((Ra + rho) ** 2 - fy * fy);
+    D = fx + Math.sqrt((Rb + rho) ** 2 - fy * fy);
+  } else {
+    fx = (D * D + (Ra + rho) ** 2 - (Rb + rho) ** 2) / (2 * D);
+    fy = Math.sqrt(Math.max(1e-6, (Ra + rho) ** 2 - fx * fx));
+    hw = fy - rho;
+  }
   const phA = Math.atan2(fy, fx);
   const arcs = [];
   const arc = (cx, cy, R, a0, a1, convex) => {

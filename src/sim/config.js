@@ -61,7 +61,8 @@ export const CFG = {
   approachMax: 5,
   arrivalMaxShift: 3,
   fig8Chance: 0.15,          // share of storms (never the first) that are figure-8s: two lobes, one shared outer lane
-  fig8Rho: 2.5,              // waist fillet radius of a figure-8's outer lane
+  fig8Rho: 0.9,              // waist fillet radius of a figure-8's outer lane (small: a short waist, the lobes nearly touch)
+  fig8OrbitRho: 1.4,         // waist fillet radius of its launch orbit
   fig8HalfGap: 0.5,          // half the gap between the two sides of the outer lane at the waist (they touch and shear)
   waistReach: 0.45,          // the waist crossing works where the sides are within 2 x (halfGap + this) of each other        // the arrival may move at most this far along the outer lane from the true impact
   arrivalMaxAngle: 0.3,      // ... or this many radians of it (~17 degrees), whichever is smaller

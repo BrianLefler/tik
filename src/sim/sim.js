@@ -26,7 +26,7 @@ export function dirAt(storm, ring, beat) { // eslint-disable-line no-unused-vars
 export function famOf(storm, ring, lobe = 0) {
   const f = storm.fig8;
   if (!f) return storm;
-  return ring >= storm.n - 1 ? f.peanut : f.lobes[lobe || 0].fam;
+  return ring >= storm.n ? f.orbit : ring === storm.n - 1 ? f.peanut : f.lobes[lobe || 0].fam;
 }
 
 /** the lane a mover is heading for: {ring, lobe} */
@@ -92,21 +92,39 @@ export function planMove(storm, m, dir) {
   }
   const f = storm.fig8;
   if (dir > 0) {
-    if (from >= n - 1) return { toRing: n, toLobe: lobe, u: m.angle, aligned: true, hop: false };
+    if (from >= n) return { toRing: n, toLobe: lobe, u: m.angle, aligned: true, hop: false };
+    if (from === n - 1) {
+      // out onto the launch orbit (its own loop round the same lobes): straight out along the normal
+      const [x, y] = lanePos(f.peanut, ringRadius(storm, n), m.angle);
+      return { toRing: n, toLobe: lobe, u: locate(f.orbit, x, y).t, aligned: false, hop: false };
+    }
     if (to === n - 1) {
       const [x, y] = lanePos(f.lobes[lobe].fam, ringRadiusN(n - 1), m.angle);
       return { toRing: n - 1, toLobe: lobe, u: locate(f.peanut, x, y).t, aligned: false, hop: false };
     }
     return { toRing: to, toLobe: lobe, u: m.angle, aligned: true, hop: false };
   }
-  if (from >= n) return { toRing: n - 1, toLobe: lobe, u: m.angle, aligned: true, hop: false };
+  if (from >= n) {
+    const [x, y] = lanePos(f.orbit, ringRadiusN(n - 1), m.angle);
+    return { toRing: n - 1, toLobe: lobe, u: locate(f.peanut, x, y).t, aligned: false, hop: false };
+  }
   if (from === n - 1) {
     const h = waistHop(f.peanut, m.angle);
     if (h !== null) return { toRing: n - 1, toLobe: lobe, u: h, aligned: false, hop: true };
-    const [x, y] = lanePos(f.peanut, ringRadiusN(n - 2), m.angle); // one lane in, along the normal
-    const lb = lobeSide(f.peanut, x, y);
-    if (n - 2 < f.lobes[lb].minRing) return null;
-    return { toRing: n - 2, toLobe: lb, u: locate(f.lobes[lb].fam, x, y).t, aligned: false, hop: false };
+    // one lane in: the nearer lobe's outermost inner lane, straight in from where you are
+    // (never a long slide across the waist)
+    const [px, py] = lanePos(f.peanut, ringRadiusN(n - 1), m.angle);
+    let best = null;
+    for (let lb = 0; lb < 2; lb++) {
+      if (n - 2 < f.lobes[lb].minRing) continue;
+      const fam = f.lobes[lb].fam;
+      const u = locate(fam, px, py).t;
+      const [qx, qy] = lanePos(fam, ringRadiusN(n - 2), u);
+      const d = Math.hypot(qx - px, qy - py);
+      if (!best || d < best.d) best = { d, lb, u };
+    }
+    if (!best) return null;
+    return { toRing: n - 2, toLobe: best.lb, u: best.u, aligned: false, hop: false };
   }
   if (to < f.lobes[lobe].minRing) return null;
   return { toRing: to, toLobe: lobe, u: m.angle, aligned: true, hop: false };
