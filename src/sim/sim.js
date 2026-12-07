@@ -329,7 +329,7 @@ export class Sim {
     this.eaten = 0;
     this.visited = new Set();
     this.state = 'play'; // play | ascent (the finale: the run is over)
-    this.sated = false;  // the bar is full: it stays full, hazards can no longer hurt, the next launch is the finale
+    this.sated = false;  // the bar is full: it stays full (no drain), hazards still kill, the next launch is the finale
     this.lastMoveBeat = -999;
     this.skipCreep = 0; // beats left without tempo creep (after an off-beat 'slow' move)
     this.player = {
@@ -1006,10 +1006,8 @@ export class Sim {
           this.eaten++;
           this.emit('eat', { x: c.x, y: c.y, kind: c.kind, id: c.id, food });
           if (this.hunger >= 1 && !this.sated) this.sate();
-        } else if (this.sated) {
-          // sated: nothing can hurt you any more. A blowfish bursts harmlessly; a predator slides past.
-          if (c.kind === 'fish') { c.alive = false; this.emit('explode', { x: c.x, y: c.y, id: c.id, harmless: true }); }
         } else {
+          // (sated or not: dawdling after the bar fills is still dangerous)
           c.alive = false;
           if (c.kind === 'fish') this.emit('explode', { x: c.x, y: c.y, id: c.id });
           this.die(c.kind === 'fish' ? 'blowfish' : 'predator', c);

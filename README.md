@@ -98,9 +98,9 @@ control, and a change is only clean **on the beat**.
   glow and a green wake. Their hit shape is a capsule along the body, so a predator's tail is as
   dangerous as its jaws, while a juvenile is a small mouthful. Neither reaches into the next lane.
 - Fill the **satiety** meter. It drains slowly, and if it empties you starve.
-- **Sated.** When the meter fills it stays full and glows: no more drain, no more starving, and
-  nothing can hurt you (a blowfish bursts harmlessly against you, a predator slides past). Play goes
-  on; the edge hint says *Sated — leap to leave*. The next launch (outward into jump view, outward
+- **Sated.** When the meter fills it stays full and glows: no more drain and no more starving. The
+  dangers are still real, though: a blowfish or a predator still kills you and restarts the map, so
+  leave promptly. Play goes on; the edge hint says *Sated — leap to leave*. The next launch (outward into jump view, outward
   again) is the finale: the shark leaps up and out of the atmosphere, the camera follows and pulls
   back, the horizon bends, and the banded planet falls away below, a ball against the stars with a
   thin rim of atmosphere and its storms shrunk to ovals. A triumphant piece plays over it. Inputs are
@@ -220,7 +220,7 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
   no tempo creep, slow drift into jump view, two-beat launch wind-up, slow cancel) and floundering
 - eating, slowfish waking into blowfish (and blowfish sinking away), fixed current directions
 - death and restart, and starvation
-- sated: the bar stays full with no drain, hazards no longer kill, play continues, and the next launch
+- sated: the bar stays full with no drain, hazards still kill (and restart the map), play continues, and the next launch
   starts the ascent (no ordinary flight; stats in the event; inputs ignored from then on); a full bar
   alone never ends the run
 - jump view, cancelling and launching. Every launch must land in another storm (straight line, or the
@@ -251,7 +251,7 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
   keeps each song's tonic, is entirely in the major key after the pickup, lasts 11–21 s and resolves to
   the tonic chord and note
 - whole games: a perfect bot and a sloppy one must both fill the bar and leave (the ascent) at 2×, with
-  smoke runs at 0.5× and 4×. Sated, the bot heads for the outer lane and leaps.
+  smoke runs at 0.5× and 4×. Sated, the bot heads straight (and safely) for the outer lane and leaps.
 
 ## Layout
 

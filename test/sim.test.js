@@ -315,7 +315,7 @@ test('rivals eat resting blowfish and die on armed ones', () => {
   assert.ok(!food.alive && !bomb.alive && !j2.alive && j.alive);
 });
 
-test('sated: the bar stays full, nothing hurts, the next launch is the finale', () => {
+test('sated: the bar stays full, hazards still kill, the next launch is the finale', () => {
   const { sim, storm } = arena({ n: 3, ring: 1, angle: 0, dirs: [1, 1, 1] });
   sim.hunger = 0.99;
   storm.state.creatures.push(makeFish(1, 0.4));
@@ -329,18 +329,18 @@ test('sated: the bar stays full, nothing hurts, the next launch is the finale', 
   // no drain, no starvation
   sim.step(200);
   assert.equal(sim.hunger, 1);
-  // hazards no longer kill: an armed blowfish bursts harmlessly, a predator passes
-  storm.state.creatures.push(makeFish(1, sim.player.angle + 0.3, 'armed'));
-  sim.step(6);
-  ev = sim.drainEvents();
-  assert.ok(ev.some((e) => e.type === 'explode' && e.harmless));
-  const pred = makeShark('pred', 1, sim.player.angle - 0.5, 1.5);
-  pred.cooldown = 99;
-  storm.state.creatures.push(pred);
-  sim.step(10);
-  ev = ev.concat(sim.drainEvents());
-  assert.ok(!ev.some((e) => e.type === 'death'));
-  assert.notEqual(sim.player.mode, 'dead');
+  // hazards still kill while sated (and restart the map): checked on a copy of this moment
+  {
+    const { sim: s2, storm: st2 } = arena({ n: 3, ring: 1, angle: 0, dirs: [1, 1, 1] });
+    s2.hunger = 1; s2.sate(); s2.drainEvents();
+    st2.state.creatures.push(makeFish(1, s2.player.angle + 0.3, 'armed'));
+    s2.step(6);
+    const e2 = s2.drainEvents();
+    assert.ok(e2.some((e) => e.type === 'death'), 'a blowfish kills a sated shark');
+    s2.step(CFG.deathBeats + 0.5);
+    assert.ok(e2.concat(s2.drainEvents()).some((e) => e.type === 'restart'));
+    assert.ok(!s2.sated && s2.hunger < 1, 'the restart empties the bar');
+  }
   // out to the outer lane, out into jump view, and the next launch leaves the planet
   for (let k = 0; k < 6 && sim.player.mode !== 'jump'; k++) {
     sim.step(Math.ceil(sim.beat) - sim.beat);
