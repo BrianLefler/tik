@@ -13,6 +13,7 @@ const opt = {
   autoplay: params.get('autoplay') === '1',
   mute: params.get('mute') === '1',
   cam: params.get('cam'),
+  fig8: params.get('fig8') === '1', // debug: the storms next to the start are figure-8s
   track: params.has('track') ? parseInt(params.get('track'), 10) - 1 : null, // ?track=N (1-based) pins a song
 };
 
@@ -45,7 +46,7 @@ try {
   throw e;
 }
 
-let sim = new Sim({ seed: opt.seed });
+let sim = new Sim({ seed: opt.seed, fig8: opt.fig8 });
 let bot = opt.autoplay ? new Bot() : null;
 let music = null;
 let playing = false;
@@ -183,7 +184,7 @@ function start() {
 }
 
 function newRun() {
-  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat, rise: settings.rise / 100, window: settings.window / 100 });
+  sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat, rise: settings.rise / 100, window: settings.window / 100, fig8: opt.fig8 });
   bot = opt.autoplay ? new Bot() : null;
   renderer.clearModels();
   renderer.cam.init = false;

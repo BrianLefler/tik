@@ -20,8 +20,16 @@ export function angDiff(a, b) { let d = wrap(b - a); if (d > Math.PI) d -= TAU; 
 const R0 = () => CFG.ringR0;
 function axes(s) { return [s.ea || CFG.ringR0, s.eb || CFG.ringR0, s.rot || 0]; }
 
+// A lane FAMILY is anything with lane positions (r, t): an elliptical storm itself,
+// one lobe of a figure-8 storm (a circle; rShift maps the storm's ring radii onto the
+// lobe's own), or the peanut outline shared by a figure-8's outer lane and launch orbit
+// (kind 'peanut', see peanutFamily). All the functions below accept any family.
+const rs = (s, r) => r + (s.rShift || 0);
+
 /** world position of lane radius r at parameter t */
 export function lanePos(s, r, t) {
+  if (s.kind === 'peanut') return pnPos(s, r, t);
+  r = rs(s, r);
   const [a, b, rot] = axes(s);
   const ct = Math.cos(t), st = Math.sin(t);
   const ex = a * ct, ey = b * st;
@@ -34,6 +42,7 @@ export function lanePos(s, r, t) {
 
 /** unit tangent (direction of increasing t, i.e. counter-clockwise) at parameter t */
 export function laneTan(s, t) {
+  if (s.kind === 'peanut') return pnTan(s, t);
   const [a, b, rot] = axes(s);
   const tx = -a * Math.sin(t), ty = b * Math.cos(t), l = Math.hypot(tx, ty);
   const cr = Math.cos(rot), sr = Math.sin(rot);
@@ -48,6 +57,8 @@ export function laneNormal(s, t) {
 
 /** ds/dt: arc length per unit parameter on lane radius r at t (the circle case gives r) */
 export function jac(s, r, t) {
+  if (s.kind === 'peanut') return pnJac(s, r, t);
+  r = rs(s, r);
   const [a, b] = axes(s);
   const st = Math.sin(t), ct = Math.cos(t);
   const e2 = a * a * st * st + b * b * ct * ct;
@@ -62,6 +73,8 @@ export function arcDist(s, r, t1, t2) {
 
 /** perimeter of lane radius r (Ramanujan's ellipse perimeter + 2 pi x offset) */
 export function lanePerimeter(s, r) {
+  if (s.kind === 'peanut') return s.P0 + TAU * (r - s.Rout);
+  r = rs(s, r);
   const [a, b] = axes(s);
   const h = ((a - b) * (a - b)) / ((a + b) * (a + b));
   return Math.PI * (a + b) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h))) + TAU * (r - R0());
@@ -75,6 +88,7 @@ export function meanOmega(s, r) { return TAU / lanePerimeter(s, r); }
  * (Newton's method on the ellipse). r < ringR0 inside ring 0.
  */
 export function locate(s, x, y) {
+  if (s.kind === 'peanut') return pnLocate(s, x, y);
   const [a, b, rot] = axes(s);
   const cr = Math.cos(rot), sr = Math.sin(rot);
   const dx = x - s.cx, dy = y - s.cy;
@@ -92,7 +106,7 @@ export function locate(s, x, y) {
   const ex = a * Math.cos(t), ey = b * Math.sin(t);
   const nx = b * Math.cos(t), ny = a * Math.sin(t), nl = Math.hypot(nx, ny);
   const off = ((lx - ex) * nx + (ly - ey) * ny) / nl;
-  return { t: wrap(t), r: R0() + off };
+  return { t: wrap(t), r: R0() + off - (s.rShift || 0) };
 }
 
 /**
@@ -101,9 +115,10 @@ export function locate(s, x, y) {
  * {d (distance along the line), t} or null if the line stays outside.
  */
 export function lineEnter(s, x, y, hx, hy, R) {
-  const [a, b] = axes(s);
-  const ext = Math.max(a, b) + (R - R0());
-  const ox = s.cx - x, oy = s.cy - y;
+  let ext, bx = s.cx, by = s.cy;
+  if (s.kind === 'peanut') { ext = s.halfLen + (R - s.Rout); bx = s.mx; by = s.my; }
+  else { const [a, b] = axes(s); ext = Math.max(a, b) + (rs(s, R) - R0()); }
+  const ox = bx - x, oy = by - y;
   const tc = ox * hx + oy * hy;
   const d2 = ox * ox + oy * oy - tc * tc;
   if (d2 > ext * ext) return null; // misses the bounding circle
@@ -156,4 +171,120 @@ export function stormShape(n, q, rot) {
   if ((B - o) * (B - o) < minCurv * (A - o)) B = o + Math.sqrt(minCurv * (A - o));
   if (A < B) A = B;
   return { ea: A - o, eb: B - o, rot, outerA: A, outerB: B };
+}
+
+// ------------------------------------------------------------------ figure-8 storms
+//
+// A figure-8 storm has two lobes, each with its own centre and concentric inner
+// lanes, wrapped by ONE shared outer lane: a peanut (hourglass) loop round both
+// lobes that pinches to a narrow waist between them, where its two sides run close
+// together in opposite directions. The loop is a chain of circular arcs: lobe A's
+// outer-lane circle, a concave fillet (bottom of the waist), lobe B's circle, a
+// concave fillet (top), back to A. Offsetting every arc by the same amount keeps the
+// chain tangent, so the launch orbit is the same construction one gap further out,
+// and (r, t) works exactly as for an ellipse: t = the family parameter (uniform in
+// arc length on the outer lane), r = lane radius (Rout on the outer lane).
+
+/**
+ * Build the peanut family. ax, ay: lobe A centre; rot: direction from A to B; Ra, Rb:
+ * the lobes' outer-lane radii; rho: waist fillet radius; hw: the outer lane's half-gap
+ * at the waist (its two sides' centre lines are 2 hw apart); Rout: the outer lane's
+ * nominal lane radius.
+ */
+export function peanutFamily({ ax, ay, rot, Ra, Rb, rho, hw, Rout }) {
+  const fy = hw + rho;
+  const fx = Math.sqrt((Ra + rho) ** 2 - fy * fy);
+  const D = fx + Math.sqrt((Rb + rho) ** 2 - fy * fy);
+  const phA = Math.atan2(fy, fx);
+  const arcs = [];
+  const arc = (cx, cy, R, a0, a1, convex) => {
+    let sw = a1 - a0;
+    if (convex) { while (sw <= 0) sw += TAU; } else { while (sw >= 0) sw -= TAU; }
+    arcs.push({ cx, cy, R, a0, sw, sg: convex ? 1 : -1, len: R * Math.abs(sw) });
+  };
+  arc(0, 0, Ra, phA, -phA, true);                                                       // round lobe A
+  arc(fx, -fy, rho, Math.atan2(fy, -fx), Math.atan2(fy, D - fx), false);                // bottom of the waist
+  arc(D, 0, Rb, Math.atan2(-fy, fx - D), Math.atan2(fy, fx - D), true);                 // round lobe B
+  arc(fx, fy, rho, Math.atan2(-fy, D - fx), Math.atan2(-fy, -fx), false);               // top of the waist
+  let S = 0;
+  for (const a of arcs) { a.s0 = S; S += a.len; }
+  const cr = Math.cos(rot), sr = Math.sin(rot);
+  const xm = (D + Rb - Ra) / 2;
+  return {
+    kind: 'peanut', ax, ay, rot, cr, sr, Ra, Rb, rho, hw, fx, fy, D, arcs, P0: S, Rout,
+    mx: ax + xm * cr, my: ay + xm * sr, halfLen: (Ra + D + Rb) / 2,
+    bx: ax + D * cr, by: ay + D * sr,
+  };
+}
+
+function pnArc(s, t) {
+  let S = wrap(t) / TAU * s.P0;
+  for (const a of s.arcs) { if (S <= a.s0 + a.len) return [a, Math.max(0, S - a.s0) / a.len]; }
+  const a = s.arcs[s.arcs.length - 1];
+  return [a, 1];
+}
+const pnWorld = (s, x, y) => [s.ax + x * s.cr - y * s.sr, s.ay + x * s.sr + y * s.cr];
+/** local (lobe-A frame) position of lane radius r at parameter t */
+export function pnLocal(s, r, t) {
+  const [a, f] = pnArc(s, t);
+  const ang = a.a0 + a.sw * f;
+  const R = a.R + a.sg * (r - s.Rout);
+  return [a.cx + R * Math.cos(ang), a.cy + R * Math.sin(ang), a];
+}
+function pnPos(s, r, t) { const [x, y] = pnLocal(s, r, t); return pnWorld(s, x, y); }
+function pnTan(s, t) {
+  const [a, f] = pnArc(s, t);
+  const ang = a.a0 + a.sw * f;
+  const tx = -Math.sin(ang) * a.sg, ty = Math.cos(ang) * a.sg;
+  return [tx * s.cr - ty * s.sr, tx * s.sr + ty * s.cr];
+}
+function pnJac(s, r, t) {
+  const [a] = pnArc(s, t);
+  return (s.P0 / TAU) * Math.max(0.05, (a.R + a.sg * (r - s.Rout)) / a.R);
+}
+/** nearest point on the loop in local coordinates: {t, r, arc, x, y} */
+export function pnLocateLocal(s, x, y) {
+  let best = null;
+  for (const a of s.arcs) {
+    const vx = x - a.cx, vy = y - a.cy;
+    const d = Math.hypot(vx, vy);
+    let ang = Math.atan2(vy, vx);
+    // fraction along the arc (clamped to its ends)
+    let rel = (ang - a.a0) * Math.sign(a.sw);
+    rel = ((rel % TAU) + TAU) % TAU;
+    let f = rel / Math.abs(a.sw);
+    if (f > 1) f = rel - Math.abs(a.sw) < TAU - rel ? 1 : 0;
+    const qa = a.a0 + a.sw * f;
+    const qx = a.cx + a.R * Math.cos(qa), qy = a.cy + a.R * Math.sin(qa);
+    const dist = Math.hypot(x - qx, y - qy);
+    if (!best || dist < best.dist) {
+      const nx = Math.cos(qa) * a.sg, ny = Math.sin(qa) * a.sg; // outward normal
+      best = { dist, t: ((a.s0 + f * a.len) / s.P0) * TAU, r: s.Rout + (x - qx) * nx + (y - qy) * ny, arc: a };
+      void d;
+    }
+  }
+  best.t = wrap(best.t);
+  return best;
+}
+function pnLocate(s, x, y) {
+  const dx = x - s.ax, dy = y - s.ay;
+  const L = pnLocateLocal(s, dx * s.cr + dy * s.sr, -dx * s.sr + dy * s.cr);
+  return { t: L.t, r: L.r };
+}
+
+/**
+ * The waist crossing: on the short stretch where the loop's two sides run close
+ * together in opposite directions, the parameter of the point straight across on
+ * the other side (or null elsewhere).
+ */
+export function waistHop(s, t) {
+  const [x, y, a] = pnLocal(s, s.Rout, t);
+  if (a.sg > 0 || Math.abs(y) > s.hw + CFG.waistReach) return null;
+  return pnLocateLocal(s, x, -y).t;
+}
+
+/** which lobe (0 = A, 1 = B) a world point belongs to: the side of the waist it is on */
+export function lobeSide(s, x, y) {
+  const dx = x - s.ax, dy = y - s.ay;
+  return dx * s.cr + dy * s.sr < s.fx ? 0 : 1;
 }

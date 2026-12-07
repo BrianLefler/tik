@@ -59,7 +59,11 @@ export const CFG = {
   approachBeats: 0.9,        // the final approach starts about this many beats of flight before impact
   approachMin: 2.5,          // ... but at least / at most this far (units)
   approachMax: 5,
-  arrivalMaxShift: 3,        // the arrival may move at most this far along the outer lane from the true impact
+  arrivalMaxShift: 3,
+  fig8Chance: 0.15,          // share of storms (never the first) that are figure-8s: two lobes, one shared outer lane
+  fig8Rho: 2.5,              // waist fillet radius of a figure-8's outer lane
+  fig8HalfGap: 0.5,          // half the gap between the two sides of the outer lane at the waist (they touch and shear)
+  waistReach: 0.45,          // the waist crossing works where the sides are within 2 x (halfGap + this) of each other        // the arrival may move at most this far along the outer lane from the true impact
   arrivalMaxAngle: 0.3,      // ... or this many radians of it (~17 degrees), whichever is smaller
   arrivalSafeBeats: 8,       // a safe arrival keeps hostiles clear for this many beats with no input
   arrivalMargin: 0.6,        // ... by at least this much beyond touching

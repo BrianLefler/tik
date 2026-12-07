@@ -4,7 +4,7 @@ import { CFG } from './config.js';
 import { lanePerimeter, TAU } from './geom.js';
 import { mulberry32 } from './rng.js';
 import {
-  advanceMover, startGlide, moverXY, speedOf, radiusOf, sharkHalfLen, isThreat, isFood, dirAt, wrap, angDiff, ringRadius,
+  advanceMover, planMove, startGlideTo, famOf, moverXY, speedOf, radiusOf, sharkHalfLen, isThreat, isFood, dirAt, wrap, angDiff, ringRadius,
 } from './sim.js';
 
 const H = 5;        // lookahead horizon (beats)
@@ -12,7 +12,7 @@ const DT = 0.1;     // prediction step
 const STEPS = Math.round(H / DT);
 
 function cloneMover(m) {
-  return { ring: m.ring, r: m.r, angle: m.angle, glide: m.glide ? { ...m.glide } : null };
+  return { ring: m.ring, lobe: m.lobe || 0, r: m.r, angle: m.angle, glide: m.glide ? { ...m.glide } : null };
 }
 
 export class Bot {
@@ -96,8 +96,8 @@ export class Bot {
       for (let k = 1; k <= STEPS; k++) {
         const b = beat0 + (k - 1) * DT;
         if (c.kind === 'shark' && c.intent && Math.abs(b - (Math.floor(beat0) + 1)) < DT / 2) {
-          const to = m.ring + c.intent;
-          if (to >= 0 && to < storm.n && !m.glide) startGlide(m, storm, to);
+          const plan = m.glide ? null : planMove(storm, m, c.intent);
+          if (plan && !plan.hop && plan.toRing < storm.n) startGlideTo(m, storm, plan);
         }
         if (k >= wakeStep) fake.state = 'armed';
         advanceMover(m, storm, speedOf(fake) * this.k, DT, b);
@@ -144,8 +144,9 @@ export class Bot {
       const tb = (k - 1) * DT;
       const mi = Math.round(tb);
       if (Math.abs(tb - mi) < DT / 2 && mi < seq.length && seq[mi] !== 0) {
-        const from = m.glide ? m.glide.toRing : m.ring;
-        startGlide(m, storm, from + seq[mi]);
+        const plan = planMove(storm, m, seq[mi]);
+        if (!plan || plan.toRing >= storm.n) return -1e9; // no lane that way
+        startGlideTo(m, storm, plan);
       }
       advanceMover(m, storm, CFG.playerSpeed * this.k, DT, beat0 + tb);
       const [x, y] = moverXY(m, storm);
@@ -261,7 +262,7 @@ export class Bot {
 }
 
 /** mean radius of a lane (perimeter / 2 pi): converts arc speeds to mean parameter rates on an ellipse */
-function meanR(storm, r) { return lanePerimeter(storm, r) / TAU; }
+function meanR(storm, r) { return lanePerimeter(famOf(storm, Math.max(0, Math.round((r - CFG.ringR0) / CFG.ringSpacing))), r) / TAU; }
 
 /** Drive a sim with a bot for up to maxBeats, deciding exactly on the beat. */
 export function runBot(sim, bot, maxBeats, onBeat) {

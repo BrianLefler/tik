@@ -2,15 +2,17 @@
 // jittered grid cell. Pure: no three.js, DOM or audio.
 import { CFG } from './config.js';
 import { mulberry32, hash, irange } from './rng.js';
-import { stormShape } from './geom.js';
+import { stormShape, peanutFamily } from './geom.js';
 
 export function ringRadiusN(ring) {
   return CFG.ringR0 + ring * CFG.ringSpacing;
 }
 
 export class World {
-  constructor(seed) {
+  /** opts.fig8: force the four storms next to the start to be figure-8s (debug / tests) */
+  constructor(seed, opts = {}) {
     this.seed = seed >>> 0;
+    this.forceFig8 = !!opts.fig8;
     this.cells = new Map(); // "i,j" -> storm descriptor | null
   }
 
@@ -29,6 +31,10 @@ export class World {
     // Cells adjacent to the origin always hold a storm so the first jump has
     // plenty of choice; others are sometimes empty.
     if (!first && dist > 1.5 && rng() > CFG.stormChance) return null;
+    // a rarer kind: the figure-8 (two lobes sharing one outer lane); never the first storm
+    const rf = mulberry32(hash(this.seed, i, j, 31));
+    const forced = this.forceFig8 && Math.abs(i) + Math.abs(j) === 1;
+    if (!first && (forced || rf() < CFG.fig8Chance)) return this._genFig8(i, j, rng, rf, dist);
     let n;
     if (first) n = 3;
     else if (rng() < 0.08) n = 2;
@@ -55,6 +61,42 @@ export class World {
       spin: rng() < 0.5 ? 1 : -1,
       seedLocal: irange(rng, 0, 1e9),
       state: null,           // filled by Sim.materialize()
+    };
+  }
+
+  _genFig8(i, j, rng, rf, dist) {
+    // lobe lane counts (each counts the shared outer lane): sized so the whole storm
+    // and its launch orbit fit the cell
+    const nA = Math.max(3, Math.min(5, Math.round(3 + dist * 0.5 + rf() * 1.2)));
+    const half = CFG.cell / 2;
+    const room = half - CFG.orbitGap - 2.5;
+    let nB = Math.max(3, Math.min(5, Math.round(3 + rf() * 1.6)));
+    const n = Math.max(nA, nB);
+    const Rout = ringRadiusN(n - 1);
+    const rot = rf() * Math.PI * 2;
+    const R = (k) => ringRadiusN(k - 1);
+    let fam;
+    for (;;) {
+      fam = peanutFamily({ ax: 0, ay: 0, rot, Ra: R(nA), Rb: R(nB), rho: CFG.fig8Rho, hw: CFG.fig8HalfGap, Rout });
+      if (fam.halfLen <= room || nB <= 3) break;
+      nB--;
+    }
+    const maxJ = Math.max(0, room - fam.halfLen);
+    const mx = i * CFG.cell + (rng() * 2 - 1) * maxJ, my = j * CFG.cell + (rng() * 2 - 1) * maxJ;
+    // place it so its bounding middle is at (mx, my)
+    const ax = mx - (fam.mx - fam.ax), ay = my - (fam.my - fam.ay);
+    fam = peanutFamily({ ax, ay, rot, Ra: R(nA), Rb: R(nB), rho: CFG.fig8Rho, hw: CFG.fig8HalfGap, Rout });
+    const lobe = (cx, cy, nl) => ({ cx, cy, n: nl, minRing: n - nl, fam: { cx, cy, ea: CFG.ringR0, eb: CFG.ringR0, rot: 0, rShift: -(n - nl) * CFG.ringSpacing } });
+    const radii = [];
+    for (let k = 0; k < n; k++) radii.push(ringRadiusN(k));
+    return {
+      id: i + ',' + j, i, j, cx: fam.mx, cy: fam.my, n, radii,
+      outerR: fam.halfLen, outerB: Math.max(R(nA), R(nB)), rot,
+      fig8: { lobes: [lobe(fam.ax, fam.ay, nA), lobe(fam.bx, fam.by, nB)], peanut: fam },
+      first: false, dist,
+      hue: rng(), spin: rng() < 0.5 ? 1 : -1,
+      seedLocal: irange(rng, 0, 1e9),
+      state: null,
     };
   }
 

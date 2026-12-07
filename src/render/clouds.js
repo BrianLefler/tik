@@ -10,7 +10,7 @@ import { lanePerimeter } from '../sim/geom.js';
 
 export const MAXL = 12;  // lanes + launch orbit (phases) / lane boundaries, packed 4 per texel
 export const GRID = 28;  // storm-data window: GRID x GRID world cells around the camera
-const TPC = 9;           // texels per cell: A, B, 3x lane phases, 3x boundary phases, E (ellipse)
+const TPC = 11;          // texels per cell: A, B, 3x lane phases, 3x boundary phases, E (shape), F, G (figure-8 lobes)
 const FLOW_STORMS = 8;   // nearest storms that swirl the deck and trail wakes
 
 const vert = /* glsl */ `
@@ -37,7 +37,9 @@ uniform vec4 uFlowE[${FLOW_STORMS}];   // cos(rot), sin(rot), minor/major axis r
 // Storm data for every cell in a GRID x GRID window (no capacity limit, no pop-in):
 // per cell TPC texels: A = (cx, cy, outer semi-major or -1, spin), B = (palette, active, n, dirMask),
 // then lane phases (index n = launch orbit) and boundary (billow) phases, 4 per texel,
-// then E = (ring-0 semi-axes a, b, orientation, ring-0 mean radius).
+// then E = (ring-0 semi-axes a, b, orientation, ring-0 mean radius) for an ellipse, or for a
+// figure-8 E = (-1, orientation, waist fillet radius, waist half-gap), F / G = (lobe centre
+// x, y, lobe outer-lane radius, the lobe's innermost ring).
 // Storms are ellipses: every lane is the curve a constant distance outside ring 0, and
 // a pixel's lane coordinates are (t = ellipse parameter, r = ringR0 + offset).
 uniform highp sampler2D uStorms;
@@ -187,20 +189,21 @@ float laneStreak(float ang, float r, float ph, float k, float seed) {
 
 // The lane bands of one storm at lane coordinates (ang, r), composited over col (the
 // deck here). d: offset from the storm centre (for the edge noise). Returns the colour.
-vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float var, float isAct, float T) {
+vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float var, float isAct, float T, float kmin, float solid) {
   float laneOut = uR0 + (n - 1.0) * uSp;
   float amt = isAct > 0.5 ? 0.72 : 0.32;
   vec2 wq = d * 0.85 + var * 13.0;
   float tw = noise(wq + vec2(T * 0.25, 0.0)) * 0.2 + noise(wq * 2.9 - vec2(0.0, T * 0.2)) * 0.08;
   float fl0 = (r - uR0) / uSp;
   float flw = fl0 + tw;
+  flw = mix(flw, max(flw, n - 1.42), solid);            // (figure-8 waist: all outer lane between its two sides)
   // the outermost lane dissolves into the deck over a broad, turbulent margin
   float outerT = noise(wq * 0.35 - vec2(T * 0.06, 0.0)) * 0.9 + noise(wq * 1.3 + 7.0) * 0.35;
-  if (flw <= -1.2 || flw >= n + 1.6) return col;
+  if (flw <= kmin - 1.2 || flw >= n + 1.6) return col;
   float lo = floor(min(flw, n - 0.5));
   float B = lo + 0.5;                                   // nearest boundary (between lo and lo+1)
-  float loC = clamp(lo, 0.0, n - 1.0), hiC = clamp(lo + 1.0, 0.0, n - 1.0);
-  float dLo = lo < 0.0 ? 0.0 : laneDir(mask, loC);
+  float loC = clamp(lo, kmin, n - 1.0), hiC = clamp(lo + 1.0, kmin, n - 1.0);
+  float dLo = lo < kmin ? 0.0 : laneDir(mask, loC);
   float dHi = lo + 1.0 > n - 1.0 ? 0.0 : laneDir(mask, hiC);
   int bi = int(clamp(lo + 1.0, 0.0, 11.0));
   float phB = bndPhase(0, bi);
@@ -218,7 +221,7 @@ vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float 
   // co-flowing neighbours (and the eye / deck edges) only feather.
   float shear = 0.5 * (dHi - dLo);
   float S = abs(shear) > 0.5 ? 2.0 * sign(shear) : (hh > 0.5 ? 0.6 : -0.6);
-  float edge = (lo < 0.0 || lo + 1.0 > n - 1.0) ? 1.0 : 0.0;
+  float edge = (lo < kmin || lo + 1.0 > n - 1.0) ? 1.0 : 0.0;
   if (edge > 0.5) S *= 0.8;
   S *= (0.25 + 1.1 * hh * hh) * (0.55 + 0.45 * amt);
   float rc = 0.38 + 0.22 * hh;
@@ -230,7 +233,7 @@ vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float 
   float wisp = noise(vec2(qv.x * 1.6 + hh * 9.0, qv.y * 3.0) + T * 0.15) * 0.16;
   float pulseK = uPulse * (isAct > 0.5 ? 0.35 : 0.0);
   vec3 cLo = col, cHi = col;
-  if (lo >= 0.0) {
+  if (lo >= kmin) {
     cLo = laneShade(col, dLo, loC, laneStreak(angW, rW, lanePhase(0, int(loC)), loC, var * 3.0), amt);
     if (isAct > 0.5 && abs(loC - uHi) < 0.5) cLo *= 1.1;
     cLo *= 1.0 + pulseK;
@@ -244,7 +247,7 @@ vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float 
   if (lo + 1.0 > n - 1.0) {
     // outer edge: a broad turbulent fade into the deck (no rim)
     w = smoothstep(-0.55, 1.35, qv.y + wisp * 2.5 + outerT * uSp);
-  } else if (lo < 0.0) {
+  } else if (lo < kmin) {
     w = smoothstep(-0.4, 0.4, qv.y + wisp * 2.0);
   } else {
     w = smoothstep(-0.16, 0.16, qv.y + wisp);
@@ -257,7 +260,7 @@ vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float 
     float rw = uR0 * 0.6 + uBeatFrac * (laneOut + 4.0) * 1.1;
     lane *= 1.0 + 0.22 * (1.0 - uBeatFrac) * exp(-pow((rW - rw) / 0.9, 2.0)) * step(rW, laneOut + 0.6);
   }
-  float inL = smoothstep(-1.1, -0.6, flw);
+  float inL = smoothstep(kmin - 1.1, kmin - 0.6, flw);
   return mix(col, lane, inL);
 }
 
@@ -269,6 +272,101 @@ vec3 vortexEye(vec3 col, float eN, float ang, float dir, float T, float k) {
   vec3 deep = mix(col * 0.32, vec3(0.13, 0.07, 0.05), 0.45);
   deep *= 0.85 + 0.25 * sp * smoothstep(0.05, 0.6, eN);
   return mix(col, deep, e * k);
+}
+
+
+// ---- figure-8 storms: two lobes of ordinary lanes, wrapped by one shared outer lane
+// (a chain of circular arcs: lobe A, the bottom of the waist, lobe B, the top).
+void arcTest(vec2 l, vec2 c, float R, float a0, float sw, float sg, float s0, inout vec4 best) {
+  vec2 v = l - c;
+  float rel = mod((atan(v.y, v.x) - a0) * sign(sw), 6.2831853);
+  float asw = abs(sw);
+  float f = rel / asw;
+  if (f > 1.0) f = rel - asw < 6.2831853 - rel ? 1.0 : 0.0;
+  float qa = a0 + sw * f;
+  vec2 q = c + R * vec2(cos(qa), sin(qa));
+  float dist = length(l - q);
+  if (dist < best.x) best = vec4(dist, s0 + f * R * asw, dot(l - q, vec2(cos(qa), sin(qa)) * sg), sg);
+}
+
+vec3 figure8(vec3 col, vec2 p, float n, vec4 sb, vec4 se, float T) {
+  vec4 sF = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 9, gCell.y), 0);
+  vec4 sG = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 10, gCell.y), 0);
+  float Ra = sF.z, Rb = sG.z, rho = se.z, hw = se.w;
+  float laneOut = uR0 + (n - 1.0) * uSp;
+  float rO = laneOut + uGap;
+  float cr = cos(se.y), sr = sin(se.y);
+  vec2 dA = p - sF.xy;
+  vec2 l = vec2(cr * dA.x + sr * dA.y, -sr * dA.x + cr * dA.y);   // lobe A at the origin, B on +x
+  float fy = hw + rho;
+  float fx = sqrt((Ra + rho) * (Ra + rho) - fy * fy);
+  float D = fx + sqrt((Rb + rho) * (Rb + rho) - fy * fy);
+  if (l.x < -Ra - 6.0 || l.x > D + Rb + 6.0 || abs(l.y) > max(Ra, Rb) + 6.0) return col;
+  float isAct = sb.y;
+  float dirO = laneDir(sb.w, n - 1.0);
+  // the waist: the two sides of the shared lane run past each other in opposite
+  // directions and roll up into Kelvin-Helmholtz curls where they touch
+  vec2 wl = l - vec2(fx, 0.0);
+  float nearW = exp(-pow(wl.x / 2.6, 2.0)) * exp(-pow(wl.y / 1.3, 2.0));
+  vec2 lw = l;
+  if (nearW > 0.01) {
+    float cellL = 1.15;
+    float xs = wl.x - dirO * T * 0.15;
+    float ci = floor(xs / cellL);
+    float hh = h11(ci * 3.1 + sb.x * 17.0);
+    float tc = xs / cellL - ci - 0.5;
+    float du = (tc - (hh - 0.5) * 0.3) * cellL;
+    float win = smoothstep(0.5, 0.3, abs(tc));
+    float a = 2.4 * dirO * (0.6 + 0.8 * hh) * nearW * win * exp(-(du * du + wl.y * wl.y) / 0.25);
+    float c = cos(a), s = sin(a);
+    lw += vec2(c * du - s * wl.y - du, s * du + c * wl.y - wl.y);
+  }
+  // nearest point on the loop (same arcs and parameter as the simulation)
+  float phA = atan(fy, fx);
+  float a2 = atan(fy, -fx), a3 = atan(-fy, fx - D), a4 = atan(-fy, D - fx);
+  float sw1 = 6.2831853 - 2.0 * phA;
+  float sw2 = atan(fy, D - fx) - a2;
+  float sw3 = atan(fy, fx - D) - a3;
+  float sw4 = atan(-fy, -fx) - a4;
+  float L1 = Ra * sw1, L2 = rho * abs(sw2), L3 = Rb * sw3, L4 = rho * abs(sw4);
+  vec4 best = vec4(1e9, 0.0, 0.0, 1.0);
+  arcTest(lw, vec2(0.0), Ra, phA, sw1, 1.0, 0.0, best);
+  arcTest(lw, vec2(fx, -fy), rho, a2, sw2, -1.0, L1, best);
+  arcTest(lw, vec2(D, 0.0), Rb, a3, sw3, 1.0, L1 + L2, best);
+  arcTest(lw, vec2(fx, fy), rho, a4, sw4, -1.0, L1 + L2 + L3, best);
+  float P0 = L1 + L2 + L3 + L4;
+  float tP = 6.2831853 * best.y / P0;
+  float rP = laneOut + best.z;
+  // lobe coordinates
+  bool onA = l.x < fx;
+  vec2 cL = onA ? sF.xy : sG.xy;
+  float kmin = onA ? sF.w : sG.w;
+  vec2 dl = p - cL;
+  float tL = atan(dl.y, dl.x);
+  float rL = length(dl) + kmin * uSp;                        // nominal lane radius
+  // inside the loop: the lobe's lanes; from the inner edge of the shared lane out: the loop
+  float wP = smoothstep(laneOut - uSp * 0.5 - 0.9, laneOut - uSp * 0.5 - 0.3, rP);
+  vec3 c = col;
+  if (wP < 0.999) {
+    gMd = -kmin * uSp;
+    c = laneBands(col, dl, tL, rL, n, sb.w, sb.x, isAct, T, kmin, 0.0);
+  }
+  if (wP > 0.001) {
+    gMd = P0 / 6.2831853 - laneOut;
+    vec3 cp = laneBands(col, dA, tP, rP, n, sb.w, sb.x, isAct, T, n - 1.0, smoothstep(0.12, 0.35, nearW) * step(abs(l.y), hw + 0.6));
+    c = mix(c, cp, wP);
+  }
+  // launch orbit band (only while you circle it)
+  float ob = exp(-pow((rP - rO) / (uSp * 0.35), 2.0)) * uOrbit * isAct;
+  if (ob > 0.01) {
+    float ph = lanePhase(0, int(n));
+    float Pk = max(4.0, floor((P0 + 6.2831853 * uGap) / 1.9));
+    float u = fract((tP - ph) / 6.2831853) * Pk;
+    float st = pfbm(vec2(u, (rP - rO) / 0.42 + 40.0), Pk);
+    c = mix(c, mix(c, vec3(0.92, 0.95, 1.0), 0.45) * (0.75 + 0.5 * st), 0.45 * ob);
+  }
+  // an eye in each lobe
+  return vortexEye(c, length(dl) / uR0, tL, laneDir(sb.w, kmin), T, isAct > 0.5 ? 0.85 : 0.55);
 }
 
 void main() {
@@ -291,9 +389,15 @@ void main() {
     float cut = smoothstep(uCell * 0.5, uCell * 0.36, dl);   // compact: never reaches past the next cell
     if (cut <= 0.0) continue;
     float R = s.z + uGap;                                     // outer reach (semi-major + orbit gap)
-    float cr = cos(se.z), sr = sin(se.z);
+    bool f8 = se.x < 0.0;
+    float ro = f8 ? se.y : se.z;
+    float cr = cos(ro), sr = sin(ro);
     vec2 l = vec2(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
-    float q = max(0.45, (s.z - se.x + se.y) / s.z);         // minor / major of the outer lane
+    float q;                                                  // minor / major of the outer lane
+    if (f8) {
+      vec4 sF = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 9, gc.y), 0), sG = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 10, gc.y), 0);
+      q = max(0.45, max(sF.z, sG.z) / s.z);
+    } else q = max(0.45, (s.z - se.x + se.y) / s.z);
     l.y /= q;                                                 // stretch to a circle of radius R
     float rho = length(l) / R;
     float dir = laneDir(sb.w, sb.z - 1.0);
@@ -347,6 +451,7 @@ void main() {
     vec2 d = p - s.xy;
     if (length(d) > s.z - laneOut + rO + 4.0) continue;
     vec4 se = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 8, gCell.y), 0);
+    if (se.x < 0.0) { col = figure8(col, p, n, sb, se, T); continue; }
     float cr = cos(se.z), sr = sin(se.z);
     vec2 lp = vec2(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
     float eN = length(lp / se.xy);       // 1 on ring 0, 0 at the centre
@@ -358,7 +463,7 @@ void main() {
     gMd = se.w - uR0;
     float isAct = sb.y;
     float ang = lc.x;                    // ellipse parameter
-    col = laneBands(col, d, ang, r, n, sb.w, sb.x, isAct, T);
+    col = laneBands(col, d, ang, r, n, sb.w, sb.x, isAct, T, 0.0, 0.0);
     // ---- launch orbit band: only while you circle it (jump view)
     float dO = r - rO;
     float ob = exp(-pow(dO / (uSp * 0.35), 2.0)) * uOrbit * isAct;
@@ -469,8 +574,15 @@ export function createClouds() {
         data[o] = st.cx; data[o + 1] = st.cy; data[o + 2] = st.outerR; data[o + 3] = st.spin;
         data[o + 4] = st.hue; data[o + 5] = st.id === activeId ? 1 : 0; data[o + 6] = st.n; data[o + 7] = L.mask;
         for (let k = 0; k < MAXL; k++) { data[o + 8 + k] = L.phase[k]; data[o + 20 + k] = L.bphase[k]; }
-        const ea = st.ea || CFG.ringR0, eb = st.eb || CFG.ringR0;
-        data[o + 32] = ea; data[o + 33] = eb; data[o + 34] = st.rot || 0; data[o + 35] = lanePerimeter(st, CFG.ringR0) / (2 * Math.PI);
+        if (st.fig8) {
+          const pe = st.fig8.peanut, [A, B] = st.fig8.lobes;
+          data[o + 32] = -1; data[o + 33] = pe.rot; data[o + 34] = pe.rho; data[o + 35] = pe.hw;
+          data[o + 36] = A.cx; data[o + 37] = A.cy; data[o + 38] = pe.Ra; data[o + 39] = A.minRing;
+          data[o + 40] = B.cx; data[o + 41] = B.cy; data[o + 42] = pe.Rb; data[o + 43] = B.minRing;
+        } else {
+          const ea = st.ea || CFG.ringR0, eb = st.eb || CFG.ringR0;
+          data[o + 32] = ea; data[o + 33] = eb; data[o + 34] = st.rot || 0; data[o + 35] = lanePerimeter(st, CFG.ringR0) / (2 * Math.PI);
+        }
       }
     }
     tex.needsUpdate = true;

@@ -24,7 +24,21 @@ Where opposite currents meet, their edges roll up into billows. Currents never r
 **ellipses**, each with its own shape and orientation (from nearly round to about 0.6 as wide as long;
 the first storm is only mildly oval, and big storms are rounder because their eye must stay open).
 The lanes are concentric elliptical bands, every one exactly a lane-width from the next all the way
-round, and everything rides them at a constant speed, so the sharp ends are not faster. Your lane glows
+round, and everything rides them at a constant speed, so the sharp ends are not faster. Storms are
+features of the deck rather than discs on it: the bands part around each oval and are wound into it,
+a turbulent wake trails downstream, and the lanes are the deck's own clouds pushed warm or cool. The
+storm you are in is a little more articulated than distant ones.
+
+About one storm in seven (never the first) is a **figure-8**: two lobes, each with its own eye and
+its own inner lanes (the lobes can differ in size), wrapped by **one shared outer lane**, an hourglass
+loop round both lobes that pinches to a narrow waist between them. Its flow turns the same way round
+each lobe, so at the waist the loop's two sides run past each other in opposite directions and curl
+up where they touch. Riding the outer lane carries you from one lobe to the other. Along the short
+waist stretch, an inward move hops across to the other side of the same outer lane, heading back
+round the lobe you came from; anywhere else an inward move enters the lobe on that side. Moving
+outward from a lobe's inner lanes returns to the shared lane, and outward from the shared lane is jump
+view as usual (the launch orbit follows the hourglass). Rival sharks use the lobes and the shared lane
+but never hop the waist. Your lane glows
 a little brighter. Changing lanes is your only
 control, and a change is only clean **on the beat**.
 
@@ -170,6 +184,7 @@ scale step down (phones start one step down), and step back up when there is hea
 - `?offbeat=slow|flounder` sets what an off-beat move does (see above). Default `slow`.
 - `?rise=X` sets the tempo rise in % per beat, 0 to 1.5. Default 0.5.
 - `?window=X` sets the beat window in % of a beat each side, 10 to 50. Default 34.
+- `?fig8=1` (debug) makes the four storms next to the start figure-8s, so one is a single leap away.
 - `?track=N` pins song N (1–7, in the order of `src/songs.js`); automatic song changes stop. N still skips.
 
 Settings changed in the panel take effect immediately and are saved in localStorage (`tik.*` keys).
@@ -197,6 +212,13 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
   constant linear speed round the ellipse, lane changes along the normal, a blowfish in the next lane
   never touching you anywhere round the ellipse, launches along the ellipse tangent landing in the
   elliptical outer lane, no overlapping storms, and the ellipse arc-length/perimeter/line-entry maths
+- figure-8 storms: rarity and placement (never first, fitting their cells, no overlaps), a closed and
+  smooth hourglass loop that `locate` inverts, lobes clear of each other, constant speed round the
+  loop carrying you past both lobes, where the waist hop is allowed (only the short waist stretch,
+  straight across, staying in the shared lane, then heading back round the same lobe), inward moves
+  into the lobe on that side elsewhere, outward moves back onto the shared lane, innermost-lane bumps,
+  jump view on the hourglass orbit with a tangent launch, landing on the shared lane, and bot wins on
+  seeds full of figure-8s
 - straight flights: a test builds two near storms either side of a launch line and a far storm on it;
   the shark threads the gap without bending and lands in the far storm
 - lowfish speed, collision radii that follow the drawn size, the outer-lane refuge
@@ -226,7 +248,8 @@ assets/creatures/          hide textures (loaded in the background; flat fallbac
 src/render/fx.js           particles, shockwaves, screen shake
 src/sim/config.js          all gameplay tuning numbers
 src/sim/world.js           seeded, endless storm placement and shapes
-src/sim/geom.js            elliptical storm geometry: lane positions, tangents, arc length, line entry
+src/sim/geom.js            storm lane geometry (ellipses, figure-8 lobes and the hourglass loop):
+                           positions, tangents, arc length, perimeter, point location, line entry
 src/sim/sim.js             the simulation
 src/sim/bot.js             autoplay bot (lookahead search)
 test/                      node --test suites

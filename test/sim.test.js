@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Sim, makeFish, makeShark, dirAt, wrap, speedOf, radiusOf, sharkRel, sharkLenRel, shapeDist, moverXY, ringRadius, angDiff } from '../src/sim/sim.js';
+import { famOf, planMove, startGlideTo, Sim, makeFish, makeShark, dirAt, wrap, speedOf, radiusOf, sharkRel, sharkLenRel, shapeDist, moverXY, ringRadius, angDiff } from '../src/sim/sim.js';
 import { Bot, runBot } from '../src/sim/bot.js';
 import { CFG } from '../src/sim/config.js';
 import { World } from '../src/sim/world.js';
@@ -517,7 +517,7 @@ test('safe arrival: (almost) no death in the first beats after landing, and noth
       // most 110 degrees off it rather than hooking round), close to the true impact
       assert.equal(p.ring, tgt.n - 1);
       const d = dirAt(tgt, tgt.n - 1);
-      const [tx0, ty0] = laneTan(tgt, p.angle);
+      const [tx0, ty0] = laneTan(famOf(tgt, tgt.n - 1), p.angle);
       const tx = tx0 * d, ty = ty0 * d;
       assert.ok(p.hx * tx + p.hy * ty > Math.cos((110.5 * Math.PI) / 180), 'the curve ends along the lane flow, or close');
       assert.ok(ap.shift <= CFG.arrivalMaxShift + 1e-9, 'the arrival point moves only a little');
@@ -626,7 +626,7 @@ test('elliptical storms: shapes vary, lanes are concentric bands one lane-width 
   const ratios = [];
   for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) {
     const s = w.cell(i, j);
-    if (!s) continue;
+    if (!s || s.fig8) continue;
     const q = s.outerB / s.outerR;
     ratios.push(q);
     assert.ok(q > 0.5 && q <= 1 + 1e-9, `axis ratio ${q}`);
@@ -715,8 +715,8 @@ test('elliptical storms: the launch leaves along the orbit tangent and lands in 
     const s = sim.activeStorm;
     assert.notEqual(s.id, storm.id);
     assert.equal(p.ring, s.n - 1);
-    const L = locate(s, p.x, p.y);
-    assert.ok(Math.abs(L.r - ringRadiusN(s.n - 1)) < 1e-6, 'on the elliptical outer lane');
+    const L = locate(famOf(s, s.n - 1), p.x, p.y);
+    assert.ok(Math.abs(L.r - ringRadiusN(s.n - 1)) < 1e-6, 'on the (elliptical or shared figure-8) outer lane');
   }
 });
 
@@ -731,4 +731,214 @@ test('ellipse geometry: arc length, perimeter, line entry', () => {
     assert.ok(Math.abs(Math.hypot(x1 - x0, y1 - y0) / h - jac(s, r, t)) < 1e-4);
     assert.ok(arcDist(s, r, 0.5, 0.6) > 0);
   }
+});
+
+// ---------------------------------------------------------------- figure-8 storms
+function fig8Arena(seed = 2) {
+  const sim = new Sim({ seed, fig8: true });
+  const storm = sim.world.cell(1, 0);
+  assert.ok(storm.fig8, 'forced figure-8');
+  sim.materialize(storm);
+  storm.state.creatures = [];
+  sim.hunger = 0.9;
+  return { sim, storm, pe: storm.fig8.peanut };
+}
+const localOf = (pe, x, y) => { const dx = x - pe.ax, dy = y - pe.ay; return [dx * pe.cr + dy * pe.sr, -dx * pe.sr + dy * pe.cr]; };
+
+test('figure-8 storms: rare, never first, two lobes inside one shared hourglass outer lane, fitting their cells', () => {
+  const w = new World(7);
+  let f8 = 0, all = 0;
+  for (let i = -8; i <= 8; i++) for (let j = -8; j <= 8; j++) {
+    const s = w.cell(i, j);
+    if (!s) continue;
+    all++;
+    if (!s.fig8) continue;
+    f8++;
+    assert.ok(!s.first);
+    const pe = s.fig8.peanut;
+    assert.ok(s.outerR + CFG.orbitGap + 2.5 <= CFG.cell / 2 + 1e-9, 'fits its cell');
+    // the loop is closed and smooth: positions and tangents continuous everywhere
+    let [px, py] = lanePos(pe, pe.Rout, 0), [tx0, ty0] = laneTan(pe, 0);
+    const N = 2000;
+    for (let k = 1; k <= N; k++) {
+      const t = (k / N) * Math.PI * 2;
+      const [x, y] = lanePos(pe, pe.Rout, t), [tx, ty] = laneTan(pe, t);
+      assert.ok(Math.hypot(x - px, y - py) < (pe.P0 / N) * 1.01, 'continuous');
+      assert.ok(tx * tx0 + ty * ty0 > 0.99, 'smooth');
+      [px, py, tx0, ty0] = [x, y, tx, ty];
+      const L = locate(pe, x, y);
+      assert.ok(Math.abs(L.r - pe.Rout) < 1e-6 && Math.abs(angDiff(L.t, t)) < 1e-6, 'locate inverts lanePos');
+    }
+    // each lobe's inner lanes stay inside the loop, clear of the other lobe
+    for (const [a, b] of [[0, 1], [1, 0]]) {
+      const A = s.fig8.lobes[a], B = s.fig8.lobes[b];
+      const rIn = (L) => (L.n - 2) * CFG.ringSpacing + CFG.ringR0 + CFG.ringSpacing / 2; // outer edge of its outermost inner lane
+      assert.ok(Math.hypot(A.cx - B.cx, A.cy - B.cy) >= rIn(A) + rIn(B) - 1e-9);
+    }
+    // the waist: the two sides of the outer lane run 2 x halfGap apart
+    const [wx, wy] = [pe.fx, pe.hw];
+    const top = locate(pe, ...[pe.ax + wx * pe.cr - wy * pe.sr, pe.ay + wx * pe.sr + wy * pe.cr]);
+    assert.ok(Math.abs(top.r - pe.Rout) < 1e-6);
+  }
+  assert.ok(f8 >= all / 12 && f8 <= all / 4, `${f8} of ${all} storms are figure-8s`);
+});
+
+test('figure-8: constant speed all round the shared lane, which circulates round both lobes', () => {
+  const { sim, storm, pe } = fig8Arena();
+  sim.enterStorm(storm, storm.n - 1, 0.3, true);
+  const p = sim.player;
+  let [x, y] = [p.x, p.y];
+  const v = [];
+  const sides = new Set();
+  for (let i = 0; i < 600; i++) {
+    sim.step(0.05);
+    v.push(Math.hypot(p.x - x, p.y - y) / 0.05);
+    [x, y] = [p.x, p.y];
+    sides.add(localOf(pe, p.x, p.y)[0] < pe.fx ? 'A' : 'B');
+    if (sim.drainEvents().some((e) => e.type === 'death')) assert.fail('died');
+  }
+  const v0 = v[0];
+  for (const s of v) assert.ok(Math.abs(s - v0) < v0 * 0.01, `speed ${s} vs ${v0}`);
+  assert.deepEqual([...sides].sort(), ['A', 'B'], 'carried round both lobes');
+});
+
+test('figure-8: the waist crossing, and where inward moves go instead', () => {
+  const { sim, storm, pe } = fig8Arena();
+  const n = storm.n;
+  // sample the outer lane: classify what an inward move does everywhere
+  let hops = 0, lobeMoves = 0;
+  for (let k = 0; k < 400; k++) {
+    const t = (k / 400) * Math.PI * 2;
+    const m = { ring: n - 1, lobe: 0, r: ringRadiusN(n - 1), angle: t, glide: null };
+    const plan = planMove(storm, m, -1);
+    const [x, y] = lanePos(pe, pe.Rout, t);
+    const [lx, ly] = localOf(pe, x, y);
+    if (plan.hop) {
+      hops++;
+      // only on the short waist stretch, and straight across to the other side
+      assert.ok(Math.abs(lx - pe.fx) < 2.5 && Math.abs(ly) <= pe.hw + CFG.waistReach + 1e-9);
+      const [x2, y2] = lanePos(pe, pe.Rout, plan.u);
+      const [lx2, ly2] = localOf(pe, x2, y2);
+      assert.ok(Math.abs(lx2 - lx) < 1e-6 && Math.abs(ly2 + ly) < 1e-6, 'mirror point across the waist');
+      assert.equal(plan.toRing, n - 1, 'stays in the shared outer lane');
+    } else {
+      lobeMoves++;
+      assert.equal(plan.toRing, n - 2);
+      assert.equal(plan.toLobe, lx < pe.fx ? 0 : 1, 'into the lobe on that side');
+      const F = famOf(storm, n - 2, plan.toLobe);
+      const [x3, y3] = lanePos(F, ringRadiusN(n - 2), plan.u);
+      assert.ok(Math.hypot(x3 - x, y3 - y) < CFG.ringSpacing * (Math.abs(lx - pe.fx) < 4 ? 2.6 : 1.05), 'into the lane right inside (a little further near the waist)');
+    }
+  }
+  const stretch = (hops / 400) * pe.P0 / 2;
+  assert.ok(stretch > 1.5 && stretch < 5, `each side of the waist has a short crossing stretch (${stretch.toFixed(2)} units)`);
+  assert.ok(lobeMoves > hops * 5);
+
+  // play it: approach the waist, hop across, and head back round the lobe you came from
+  const d = dirAt(storm, n - 1);
+  // a spot on the waist stretch, entering it
+  let tw = null, best = Infinity;
+  for (let k = 0; k < 800; k++) {
+    const t = (k / 800) * Math.PI * 2;
+    const ly = Math.abs(localOf(pe, ...lanePos(pe, pe.Rout, t))[1]);
+    if (planMove(storm, { ring: n - 1, lobe: 0, r: 0, angle: t, glide: null }, -1).hop && ly < best) { best = ly; tw = t; }
+  }
+  // a little before the narrowest point, travelling into it
+  sim.enterStorm(storm, n - 1, tw - d * 0.02, true);
+  const p = sim.player;
+  sim.step(Math.ceil(sim.beat) - sim.beat);
+  const [hx0, hy0] = [p.hx, p.hy];
+  const h0 = [p.x, p.y];
+  const head0 = (() => { const [tx, ty] = laneTan(pe, p.angle); return [tx * d, ty * d]; })();
+  sim.input(-1, sim.beat);
+  assert.ok(p.glide && p.glide.hop, 'an inward move at the waist crosses it');
+  sim.step(1);
+  assert.equal(p.mode, 'stream');
+  assert.equal(p.ring, n - 1);
+  const head1 = (() => { const [tx, ty] = laneTan(pe, p.angle); return [tx * d, ty * d]; })();
+  assert.ok(head0[0] * head1[0] + head0[1] * head1[1] < -0.5, 'now heading back the other way');
+  const side0 = localOf(pe, ...h0)[0] < pe.fx, side1 = localOf(pe, p.x, p.y)[0] < pe.fx;
+  void hx0; void hy0; void side0; void side1;
+  // ... and is carried back round the same lobe
+  const lobe0 = localOf(pe, ...h0)[0] < pe.fx ? 'A' : 'B';
+  let away = 0;
+  for (let i = 0; i < 40; i++) { sim.step(0.1); const [lx] = localOf(pe, p.x, p.y); away = Math.max(away, Math.abs(lx - pe.fx)); }
+  const lobeNow = localOf(pe, p.x, p.y)[0] < pe.fx ? 'A' : 'B';
+  assert.equal(lobeNow, lobe0, 'back round the lobe it came from');
+  assert.ok(away > 3, 'and well away from the waist');
+});
+
+test('figure-8: inward and outward on both lobes; outward from the outer lane is jump view; landing on the shared lane', () => {
+  const { sim, storm, pe } = fig8Arena(4);
+  const n = storm.n;
+  for (const lb of [0, 1]) {
+    const L = storm.fig8.lobes[lb];
+    // stand in the lobe's outermost inner lane, move out: onto the shared lane, nearby
+    const p = sim.player;
+    sim.enterStorm(storm, n - 1, 0, true);
+    p.ring = n - 2; p.lobe = lb; p.r = ringRadiusN(n - 2); p.angle = lb ? 0 : Math.PI; [p.x, p.y] = moverXY(p, storm);
+    sim.step(Math.ceil(sim.beat) - sim.beat);
+    const start = [p.x, p.y];
+    sim.input(1, sim.beat);
+    sim.step(1);
+    assert.equal(p.ring, n - 1);
+    assert.ok(Math.abs(locate(pe, p.x, p.y).r - pe.Rout) < 1e-6, 'on the shared outer lane');
+    assert.ok(Math.hypot(p.x - start[0], p.y - start[1]) < 4.5);
+    // and inward again (away from the waist): back into this lobe
+    sim.input(-1, sim.beat);
+    sim.step(1);
+    assert.equal(p.ring, n - 2);
+    assert.equal(p.lobe, lb);
+    // innermost lane of the lobe: no further in
+    for (let k = n - 2; k > L.minRing; k--) { sim.input(-1, sim.beat); sim.step(1); }
+    assert.equal(p.ring, L.minRing);
+    sim.drainEvents();
+    sim.input(-1, sim.beat);
+    assert.ok(sim.drainEvents().some((e) => e.type === 'bump'));
+    sim.step(1);
+  }
+  // outer lane, outward: jump view on the peanut-shaped launch orbit, tangent launch
+  sim.enterStorm(storm, n - 1, 1.0, true);
+  sim.step(Math.ceil(sim.beat) - sim.beat);
+  sim.input(1, sim.beat);
+  sim.step(1);
+  const p = sim.player;
+  assert.equal(p.mode, 'jump');
+  assert.ok(Math.abs(locate(pe, p.x, p.y).r - ringRadius(storm, n)) < 1e-6, 'on the launch orbit');
+  const [tx, ty] = laneTan(pe, p.angle);
+  const tg = sim.jumpTarget();
+  assert.ok(Math.abs(Math.abs(tg.hx * tx + tg.hy * ty) - 1) < 1e-9, 'tangent launch');
+  // flights land on a figure-8's shared outer lane
+  let landed = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const s2 = new Sim({ seed, fig8: true });
+    const o = s2.activeStorm, q = s2.player;
+    let done = false;
+    for (let k = 0; k < 16 && !done; k++) {
+      s2.enterStorm(o, o.n - 1, (k / 16) * Math.PI * 2, true);
+      q.ring = o.n; q.r = ringRadius(o, o.n); q.mode = 'jump'; [q.x, q.y] = moverXY(q, o);
+      const t = s2.jumpTarget();
+      if (!t.direct || !t.storm.fig8) continue;
+      s2.launch();
+      let b = 0;
+      while (q.mode === 'flight' && b < 80) { s2.step(0.1); b += 0.1; }
+      const s = s2.activeStorm;
+      assert.ok(s.fig8);
+      assert.equal(q.ring, s.n - 1);
+      assert.ok(Math.abs(locate(s.fig8.peanut, q.x, q.y).r - s.fig8.peanut.Rout) < 1e-6);
+      landed++; done = true;
+    }
+  }
+  assert.ok(landed >= 3, `landed in figure-8s (${landed})`);
+});
+
+test('figure-8: the bot wins on seeds full of figure-8 storms', () => {
+  let wins = 0, visits = 0;
+  for (let seed = 1; seed <= 6; seed++) {
+    const sim = new Sim({ seed, fig8: true, speedScale: 2 });
+    runBot(sim, new Bot(), 4000, (s) => { for (const e of s.drainEvents()) if (e.type === 'arrive' && s.activeStorm.fig8) visits++; });
+    if (sim.state === 'won') wins++;
+  }
+  assert.equal(wins, 6);
+  assert.ok(visits >= 3, `visited figure-8s (${visits})`);
 });
