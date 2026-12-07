@@ -166,8 +166,11 @@ so the music *is* the beat: the kick lands on every beat in every section.
   arpeggios and tom fills, ending on a held tonic chord that rings out (about 16–19 s in all). Offline
   renders peak at −1.4 to −2.3 dBFS with no clipped samples, sit within ±0.6 LU of the songs, decay to
   silence and leave no audio nodes behind.
-- Game sounds are part of the music: eating plays a note from the current chord on the next 16th
-  (climbing with a run of meals), and explosions and landings are tuned to the song's key.
+- Game sounds belong to the creatures, not an arcade: eating is a synthesised wet chomp on the next
+  16th (a jaw snap, a crunch, a slurp through gliding formant filters and a soft gulp, varied a little
+  every bite; a juvenile shark is a bigger, two-bite meal), with a faint swell of the current chord
+  under it. Filling the bar is a warm swell of the song's major chord with a deep exhale; a bump into
+  the eye wall is a dull knock; explosions and landings are tuned to the song's key.
 - Mixing: sidechain ducking from the kick, generated-impulse convolution reverb, tempo-synced delay,
   a master compressor and a soft limiter. Songs are loudness-matched (about −12.8 LUFS in full
   arrangement, within ±0.2 dB; peaks below −1.2 dBFS).

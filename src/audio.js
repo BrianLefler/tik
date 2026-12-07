@@ -819,11 +819,89 @@ export class Music {
     o.connect(g); g.connect(this.sfx); g.connect(this.revSend);
     this.run(o, t, t + dur + 0.05);
   }
-  /** an FM bell in key, for game events */
-  chime(t, midi, vel = 0.06, dur = 0.7) {
-    const g = this.perc(t, vel, dur, 0.004);
-    g.connect(this.sfx); g.connect(this.revSend); g.connect(this.delaySend);
-    this.fm(t, mtof(midi), 3.5, 1.6, dur, g);
+  /**
+   * A bite: jaw snap (a fast-dropping low thump), a crunchy transient, a wet slurp
+   * (noise through two gliding formant filters) and a soft gulp. No pitch of its own;
+   * every bite varies a little. big: a juvenile shark (lower, longer, two bites).
+   */
+  chomp(t, big = false, vel = 1) {
+    const r = () => Math.random();
+    const c = this.ctx;
+    const sz = big ? 1.35 : 1;
+    const out = this.gain(vel * (big ? 1.15 : 1));
+    out.connect(this.sfx);
+    const wet = this.gainTo(this.revSend, 0.12); out.connect(wet);
+    const bites = big ? 2 : 1;
+    for (let b = 0; b < bites; b++) {
+      const t0 = t + b * (0.11 + 0.03 * r());
+      const v = b ? 0.8 : 1;
+      // jaw snap: ~180 -> 70 Hz in 60-90 ms
+      const jf = (165 + 40 * r()) / sz, jl = (0.06 + 0.03 * r()) * sz;
+      const o = c.createOscillator(); o.type = 'triangle';
+      o.frequency.setValueAtTime(jf, t0); o.frequency.exponentialRampToValueAtTime(jf * 0.4, t0 + jl);
+      const og = this.perc(t0, 0.5 * v, jl, 0.002);
+      o.connect(og).connect(out); this.run(o, t0, t0 + jl + 0.05);
+      // crunch: a few ms of clipped, high-passed noise
+      const hp = this.filt('bandpass', 1400 + 900 * r(), 0.9);
+      const cl = c.createWaveShaper(); cl.curve = driveCurve(0.9);
+      const cg = this.perc(t0, 0.07 * v, 0.01 + 0.008 * r(), 0.0008);
+      const soft = this.filt('lowpass', 3500, 0.7);
+      this.noiseSrc(t0, 0.03, hp); hp.connect(cl).connect(soft).connect(cg).connect(out);
+    }
+    // slurp: two resonant band-passes gliding down (a vowel closing), 120-220 ms
+    const ts = t + 0.02, sl = (0.12 + 0.1 * r()) * sz;
+    const sg = this.gain(0);
+    sg.gain.setValueAtTime(0.0001, ts);
+    sg.gain.exponentialRampToValueAtTime(0.32, ts + 0.025);
+    sg.gain.exponentialRampToValueAtTime(0.0001, ts + sl);
+    sg.connect(out);
+    const f1 = (520 + 200 * r()) / Math.sqrt(sz), f2 = (1300 + 350 * r()) / Math.sqrt(sz);
+    for (const [f0, q, k] of [[f1, 7, 1], [f2, 9, 0.3]]) {
+      const bp = this.filt('bandpass', f0, q);
+      bp.frequency.setValueAtTime(f0, ts); bp.frequency.exponentialRampToValueAtTime(f0 * (0.42 + 0.1 * r()), ts + sl);
+      const lp = this.filt('lowpass', 2000, 0.7);
+      this.noiseSrc(ts, sl, lp); lp.connect(bp).connect(this.gainTo(sg, k));
+    }
+    // swallow: a soft low gulp after the bite
+    const tg = ts + sl * 0.8, gl = 0.09 * sz;
+    const g = c.createOscillator(); g.type = 'sine';
+    const gf = (120 + 30 * r()) / sz;
+    g.frequency.setValueAtTime(gf, tg); g.frequency.exponentialRampToValueAtTime(gf * 0.6, tg + gl);
+    const gg = this.perc(tg, 0.22, gl, 0.015);
+    g.connect(gg).connect(out); this.run(g, tg, tg + gl + 0.05);
+  }
+  /** a faint swell of chord tones in key under an event (the musical reward, never a melody) */
+  bloom(t, midis, vel = 0.02, dur = 1.2) {
+    const out = this.gain(0);
+    out.gain.setValueAtTime(0, t);
+    out.gain.linearRampToValueAtTime(vel, t + dur * 0.35);
+    out.gain.linearRampToValueAtTime(0, t + dur);
+    const lp = this.filt('lowpass', 900, 0.5);
+    lp.connect(out); out.connect(this.duck); out.connect(this.revSend);
+    midis.forEach((m, i) => this.osc(i % 2 ? 'triangle' : 'sine', mtof(m), t, t + dur + 0.05, this.pan(lp, i % 2 ? 0.3 : -0.3), (i - 1) * 4));
+  }
+  /** a breathy, hollow tone (filtered triangle with a slow attack) for stingers */
+  hum(t, midi, vel = 0.06, dur = 0.8) {
+    const g = this.gain(0);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vel, t + Math.min(0.08, dur * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.connect(this.sfx); g.connect(this.revSend);
+    const lp = this.filt('lowpass', mtof(midi) * 2.5, 0.6); lp.connect(g);
+    this.osc('triangle', mtof(midi), t, t + dur + 0.05, lp, -5);
+    this.osc('triangle', mtof(midi), t, t + dur + 0.05, lp, 5);
+    const n = this.filt('bandpass', mtof(midi) * 2, 3);
+    this.noiseSrc(t, dur * 0.6, n); n.connect(this.gainTo(g, 0.5));
+  }
+  /** a dull soft knock (bumping into the eye wall) */
+  thud(t, vel = 0.15) {
+    const o = this.ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(85, t + 0.08);
+    const g = this.perc(t, vel, 0.09, 0.002);
+    o.connect(g).connect(this.sfx); this.run(o, t, t + 0.15);
+    const lp = this.filt('lowpass', 700, 0.7);
+    const ng = this.perc(t, vel * 0.4, 0.04, 0.001);
+    this.noiseSrc(t, 0.05, lp); lp.connect(ng).connect(this.sfx);
   }
 
   event(e, sim) {
@@ -860,21 +938,17 @@ export class Music {
         this.whoosh(now, 200, 1800, spb * CFG.windupBeats, 0.1, 'bandpass', 3);
         break;
       case 'eat': {
-        // a key-quantised note on the next 16th, climbing with a run of meals
+        // a chomp on the next 16th, with a faint swell of the chord under it (a run of
+        // meals opens it up a little)
         if (sim.beat - this.lastEatBeat > 8) this.eatRun = 0;
         this.lastEatBeat = sim.beat;
         const ch = this.chordNow();
         const t = this.nextSixteenth();
-        const k = this.eatRun++;
-        const m = ch[k % 4] + 24 + 12 * (Math.floor(k / 4) % 2);
-        this.chime(t, m, 0.07, 0.8);
-        this.whoosh(now, 2600, 800, 0.07, 0.12, 'bandpass', 1.5);
-        if (e.kind === 'shark') {
-          const st = this.spb / 4;
-          this.chime(t + st, ch[(k + 1) % 4] + 24, 0.065, 0.9);
-          this.chime(t + 2 * st, ch[(k + 2) % 4] + 36, 0.06, 1.2);
-          this.boom(t, song.tonic - 24, 0.4, 0.3);
-        }
+        const k = Math.min(4, this.eatRun++);
+        const big = e.kind === 'shark';
+        this.chomp(t, big);
+        this.bloom(t + 0.03, [ch[0] + 12, ch[1] + 12, ch[2] + 12 + (k >= 2 ? 12 : 0)], (big ? 0.03 : 0.016) * (1 + 0.15 * k), big ? 1.8 : 1.1);
+        if (big) this.boom(t, song.tonic - 24, 0.4, 0.22);
         break;
       }
       case 'explode':
@@ -891,7 +965,7 @@ export class Music {
         this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, t);
         this.musicGain.gain.linearRampToValueAtTime(0.0, t + 0.9);
         const root = song.tonic + 12;
-        [7, 3, 0, -5].forEach((iv, i) => this.chime(t + 0.12 + i * 0.2, root + iv, 0.08, 1.4));
+        [7, 3, 0, -5].forEach((iv, i) => this.hum(t + 0.12 + i * 0.2, root + iv - 12, 0.09, 1.4));
         this.boom(t + 0.12, song.tonic - 24, 1.6, 0.35);
         break;
       }
@@ -910,7 +984,8 @@ export class Music {
         break;
       }
       case 'wake':
-        this.chime(this.nextSixteenth(), this.chordNow()[3] + 24, 0.03, 0.3);
+        // something stirs: a low breathy puff
+        this.whoosh(now, 300, 900, 0.25, 0.03, 'bandpass', 2);
         break;
       case 'jumpEnter':
         this.whoosh(now, 300, 4000, 0.8, 0.12, 'bandpass', 4);
@@ -952,14 +1027,18 @@ export class Music {
         this.whoosh(now, 2000, 600, 0.07, 0.05, 'bandpass', 2);
         break;
       case 'bump':
-        this.chime(now, song.tonic + 7, 0.025, 0.15);
+        this.thud(now, 0.14);
         break;
       case 'sated': {
-        // the bar is full: a rising major arpeggio in the song's key (the song plays on)
+        // the bar is full: a warm swell of the song's major chord opening upwards, with a
+        // deep, contented exhale under it (the song plays on)
         const t = this.nextSixteenth();
         const st = this.spb / 4;
-        [0, 4, 7, 11, 14, 19].forEach((iv, i) => this.chime(t + i * st, song.tonic + 12 + iv, 0.075, 2.2));
-        this.crash(t, 0.35);
+        this.bloom(t, [song.tonic, song.tonic + 7, song.tonic + 16], 0.05, 3.2);
+        this.bloom(t + 4 * st, [song.tonic + 12, song.tonic + 19, song.tonic + 23], 0.035, 3.0);
+        this.whoosh(t, 220, 700, 1.4, 0.06, 'bandpass', 1.2);
+        this.boom(t, song.tonic - 24, 1.0, 0.28);
+        this.crash(t, 0.25);
         break;
       }
       case 'ascent':
