@@ -328,7 +328,8 @@ export class Sim {
     this.misses = 0;
     this.eaten = 0;
     this.visited = new Set();
-    this.state = 'play'; // play | won
+    this.state = 'play'; // play | ascent (the finale: the run is over)
+    this.sated = false;  // the bar is full: it stays full, hazards can no longer hurt, the next launch is the finale
     this.lastMoveBeat = -999;
     this.skipCreep = 0; // beats left without tempo creep (after an off-beat 'slow' move)
     this.player = {
@@ -663,6 +664,7 @@ export class Sim {
   }
 
   launch() {
+    if (this.sated) { this.ascend(); return; }
     const p = this.player;
     const tgt = this.jumpTarget();
     p.mode = 'flight';
@@ -955,6 +957,9 @@ export class Sim {
       case 'dead':
         p.deadT += dt;
         break;
+      case 'ascent':
+        p.ascentT += dt;
+        break;
     }
 
     // --- creatures
@@ -968,7 +973,7 @@ export class Sim {
     this._collide(storm);
 
     // --- hunger
-    if (this.state === 'play' && p.mode !== 'dead') {
+    if (this.state === 'play' && p.mode !== 'dead' && !this.sated) {
       this.hunger -= CFG.hungerDrainPerBeat * dt;
       if (this.hunger <= 0) { this.hunger = 0; this.die('starved'); }
     }
@@ -1000,7 +1005,10 @@ export class Sim {
           this.hunger = Math.min(1, this.hunger + food);
           this.eaten++;
           this.emit('eat', { x: c.x, y: c.y, kind: c.kind, id: c.id, food });
-          if (this.hunger >= 1) this.win();
+          if (this.hunger >= 1 && !this.sated) this.sate();
+        } else if (this.sated) {
+          // sated: nothing can hurt you any more. A blowfish bursts harmlessly; a predator slides past.
+          if (c.kind === 'fish') { c.alive = false; this.emit('explode', { x: c.x, y: c.y, id: c.id, harmless: true }); }
         } else {
           c.alive = false;
           if (c.kind === 'fish') this.emit('explode', { x: c.x, y: c.y, id: c.id });
@@ -1039,9 +1047,27 @@ export class Sim {
     this.emit('death', { cause, x: p.x, y: p.y, by: by ? by.id : null });
   }
 
-  win() {
-    this.state = 'won';
-    this.emit('win', this.stats());
+  /** the bar is full: play goes on, the bar stays full, and the next launch leaves the planet */
+  sate() {
+    this.sated = true;
+    this.hunger = 1;
+    this.satedBeat = this.beat;
+    this.emit('sated', this.stats());
+  }
+
+  /** the finale: a sated launch leaps up and out of the atmosphere; the run ends here */
+  ascend() {
+    const p = this.player;
+    p.mode = 'ascent'; p.glide = null; p.windup = null; p.flight = null;
+    p.ascentT = 0;
+    this.state = 'ascent';
+    // leave along the launch orbit's tangent, as a launch would
+    const origin = this.activeStorm;
+    const d = dirAt(origin, origin.n - 1, this.beat);
+    const [tx, ty] = laneTan(famOf(origin, origin.n), p.angle);
+    const hx = tx * d, hy = ty * d;
+    p.hx = hx; p.hy = hy;
+    this.emit('ascent', { ...this.stats(), x: p.x, y: p.y, hx, hy });
   }
 
   stats() {

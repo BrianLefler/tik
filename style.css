@@ -36,6 +36,11 @@ body.ios .ios-only { display: block; }
   transition: width 0.25s ease-out;
 }
 #meter-ghost { position: absolute; top: 0; bottom: 0; width: 2px; left: 20%; background: rgba(255,255,255,0.0); }
+#meter.sated #meter-fill { background: linear-gradient(90deg, #7fe6c0, #fff0b8); box-shadow: 0 0 16px rgba(255, 232, 170, 0.85); animation: satedglow 1.8s ease-in-out infinite; }
+@keyframes satedglow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.4); } }
+#hud.leaving { opacity: 0; transition: opacity 1.4s ease; pointer-events: none; }
+#win.fadein { animation: winfade 2.2s ease both; }
+@keyframes winfade { from { opacity: 0; } to { opacity: 1; } }
 #meter.low #meter-fill { background: linear-gradient(90deg, #b8412e, #ffb347); box-shadow: 0 0 14px rgba(255, 120, 60, 0.9); animation: lowpulse 0.9s infinite; }
 @keyframes lowpulse { 50% { opacity: 0.55; } }
 
@@ -97,6 +102,7 @@ body.ios .ios-only { display: block; }
   filter: drop-shadow(0 4px 30px rgba(255, 150, 90, 0.35));
 }
 .panel h2 { font-size: clamp(36px, 9vw, 72px); letter-spacing: 0.2em; margin: 0 0 10px; color: #ff6a50; text-shadow: 0 0 30px rgba(255, 60, 40, 0.6); }
+#win .panel h2 { font-size: clamp(28px, 6.5vw, 52px); color: #f6e6c8; text-shadow: 0 0 26px rgba(255, 214, 150, 0.35); }
 .subtitle { margin: -8px 0 18px; font-size: 15px; letter-spacing: 0.3em; text-transform: none; font-style: italic; color: #f1c9a0; }
 .eyebrow { font-size: 12px; letter-spacing: 0.4em; text-transform: uppercase; color: var(--dim); }
 .controls { font-size: 15px; line-height: 1.9; color: var(--ink); opacity: 0.9; }

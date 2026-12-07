@@ -15,9 +15,25 @@ const FLOW_STORMS = 8;   // nearest storms that swirl the deck and trail wakes
 
 const vert = /* glsl */ `
 varying vec2 vW;
+varying vec3 vP;
+uniform float uBend;      // the finale: 0 = a flat deck, 1 = wrapped onto the planet's sphere
+uniform float uPlanetR;
+uniform vec2 uGround;     // the point (world x, z) the sphere touches
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
-  vW = vec2(wp.x, -wp.z);           // sim coordinates (x, y)
+  vW = vec2(wp.x, -wp.z);           // sim coordinates (x, y): the texture never moves
+  if (uBend > 0.0) {
+    // wrap the plane onto a sphere, keeping arc length (a curvature that grows from flat)
+    float R = uPlanetR / uBend;
+    vec2 d = wp.xz - uGround;
+    float s = length(d);
+    float th = min(s / R, 1.75);
+    vec2 dir = s > 1e-4 ? d / s : vec2(1.0, 0.0);
+    float h = sin(th * 0.5);
+    wp.xz = uGround + dir * R * sin(th);
+    wp.y -= 2.0 * R * h * h;
+  }
+  vP = wp.xyz;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -25,6 +41,10 @@ void main() {
 const frag = /* glsl */ `
 precision highp float;
 varying vec2 vW;
+varying vec3 vP;
+uniform float uAsc;                    // the finale: seen from space (limb darkening, atmosphere)
+uniform vec3 uPC;                      // planet centre (world)
+uniform vec3 uSun;                     // sun direction (world)
 uniform float uTime;        // deck flow time
 uniform float uPulse;       // beat pulse 0..1
 uniform float uBeatFrac;    // position inside the beat 0..1
@@ -479,11 +499,20 @@ void main() {
   }
 
   // atmospheric haze with distance from the camera
-  float dist = length(vec3(p - uCam.xy, uCam.z));
+  float dist = uAsc > 0.0 ? length(vP - cameraPosition) : length(vec3(p - uCam.xy, uCam.z));
   col *= 1.0 + 0.07 * uPulse;                    // the whole deck breathes with the kick
   float lum = dot(col, vec3(0.3, 0.55, 0.15));
   col = mix(col, vec3(lum) * vec3(0.8, 0.82, 0.9), uSag * 0.55) * (1.0 - 0.25 * uSag);
   col = mix(col, uHaze, smoothstep(uFadeNear, uFadeFar, dist)); // same curve as THREE.Fog
+  if (uAsc > 0.0) {
+    // from space: a lit ball with a darkened limb and a thin bright rim of atmosphere
+    vec3 N = normalize(vP - uPC), V = normalize(cameraPosition - vP);
+    float mu = clamp(dot(N, V), 0.0, 1.0);
+    float lam = clamp(dot(N, uSun), 0.0, 1.0);
+    vec3 lit = col * (0.18 + 0.95 * lam) * (0.45 + 0.55 * pow(mu, 0.4));
+    lit = mix(lit, vec3(0.98, 0.8, 0.62) * (0.25 + 0.8 * lam), pow(1.0 - mu, 5.0) * 0.8);
+    col = mix(col, lit, uAsc);
+  }
   gl_FragColor = vec4(toLin(max(col, vec3(0.0))) * 0.74, 1.0);
 }
 `;
@@ -492,12 +521,36 @@ const skyFrag = /* glsl */ `
 precision highp float;
 varying vec3 vDir;
 uniform vec3 uHaze;
+uniform float uSpace;     // the finale: 0 = the sky over the deck, 1 = space
+uniform vec3 uPC;
+uniform float uPlanetR;
+uniform vec3 uSun;
+float h31(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 void main() {
-  float h = clamp(vDir.y, -0.2, 1.0);
+  vec3 d = normalize(vDir);
+  float h = clamp(d.y, -0.2, 1.0);
   vec3 top = vec3(0.10, 0.07, 0.09);
   vec3 mid = vec3(0.42, 0.27, 0.22);
   vec3 c = mix(uHaze, mid, smoothstep(0.0, 0.08, h));
   c = mix(c, top, smoothstep(0.08, 0.6, h));
+  if (uSpace > 0.0) {
+    // stars
+    vec3 q = d * 110.0, id = floor(q), f = fract(q) - 0.5;
+    float r = h31(id);
+    vec3 off = (vec3(h31(id + 1.7), h31(id + 3.1), h31(id + 5.3)) - 0.5) * 0.6;
+    float st = step(0.94, r) * smoothstep(0.17, 0.0, length(f - off)) * (0.3 + 1.4 * pow(h31(id + 9.1), 3.0));
+    vec3 sc = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.85, 0.7), h31(id + 4.4));
+    vec3 space = vec3(0.006, 0.006, 0.014) + sc * st;
+    // the atmosphere: a thin glow hugging the limb (closest approach of the view ray)
+    vec3 oc = cameraPosition - uPC;
+    float tca = -dot(oc, d);
+    float dd = sqrt(max(dot(oc, oc) - tca * tca, 0.0));
+    float above = max(dd - uPlanetR, 0.0) / uPlanetR;
+    float lit = 0.35 + 0.65 * clamp(dot(normalize(oc + d * tca), uSun) + 0.3, 0.0, 1.0);
+    float glow = tca > 0.0 ? (exp(-above / 0.012) * 0.9 + exp(-above / 0.05) * 0.25) * lit : 0.0;
+    space += glow * vec3(1.0, 0.72, 0.5);
+    c = mix(c, space, uSpace);
+  }
   gl_FragColor = vec4(pow(c, vec3(2.2)) * 0.74, 1.0);
 }
 `;
@@ -523,9 +576,16 @@ export function createClouds() {
     uR0: { value: CFG.ringR0 },
     uSp: { value: CFG.ringSpacing },
     uGap: { value: CFG.orbitGap },
+    uBend: { value: 0 },
+    uPlanetR: { value: 600 },
+    uGround: { value: new THREE.Vector2() },
+    uAsc: { value: 0 },
+    uPC: { value: new THREE.Vector3() },
+    uSun: { value: new THREE.Vector3(0, 1, 0) },
+    uSpace: { value: 0 },
   };
   const mat = new THREE.ShaderMaterial({ vertexShader: vert, fragmentShader: frag, uniforms, depthWrite: false });
-  const geo = new THREE.PlaneGeometry(1, 1);
+  const geo = new THREE.PlaneGeometry(1, 1, 128, 128); // subdivided: the finale bends it onto a sphere
   geo.rotateX(-Math.PI / 2);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
@@ -533,7 +593,7 @@ export function createClouds() {
   // sky dome (only visible when the camera looks toward the horizon)
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, depthTest: false,
-    uniforms: { uHaze: uniforms.uHaze },
+    uniforms: { uHaze: uniforms.uHaze, uSpace: uniforms.uSpace, uPC: uniforms.uPC, uPlanetR: uniforms.uPlanetR, uSun: uniforms.uSun },
     vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`,
     fragmentShader: skyFrag,
   }));
@@ -559,7 +619,8 @@ export function createClouds() {
     uniforms.uCam.value.set(camPos.x, -camPos.z, camPos.y);
     uniforms.uFadeNear.value = fadeNear;
     uniforms.uFadeFar.value = fadeFar;
-    mesh.position.set(camPos.x, -0.01, camPos.z);
+    if (uniforms.uBend.value > 0) mesh.position.set(uniforms.uGround.value.x, -0.01, uniforms.uGround.value.y); // the finale: centred on the planet
+    else mesh.position.set(camPos.x, -0.01, camPos.z);
     mesh.scale.set(size, 1, size);
     sky.position.copy(camPos);
     sky.scale.setScalar(10);

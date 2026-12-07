@@ -111,7 +111,7 @@ test('(b) the bot wins stage one on many seeds in a sensible time', () => {
   for (let seed = 1; seed <= 12; seed++) {
     const sim = new Sim({ seed });
     runBot(sim, new Bot(), 6000);
-    assert.equal(sim.state, 'won', `seed ${seed} not won`);
+    assert.equal(sim.state, 'ascent', `seed ${seed} not won`);
     secs.push(sim.stats().seconds);
   }
   secs.sort((a, b) => a - b);
@@ -315,15 +315,68 @@ test('rivals eat resting blowfish and die on armed ones', () => {
   assert.ok(!food.alive && !bomb.alive && !j2.alive && j.alive);
 });
 
-test('win screen stats are reported', () => {
-  const { sim, storm } = arena({ n: 3, ring: 0, angle: 0, dirs: [1, 1, 1] });
+test('sated: the bar stays full, nothing hurts, the next launch is the finale', () => {
+  const { sim, storm } = arena({ n: 3, ring: 1, angle: 0, dirs: [1, 1, 1] });
   sim.hunger = 0.99;
-  storm.state.creatures.push(makeFish(0, 0.4));
+  storm.state.creatures.push(makeFish(1, 0.4));
   sim.step(3);
-  const win = sim.drainEvents().find((e) => e.type === 'win');
-  assert.ok(win);
-  assert.equal(sim.state, 'won');
-  assert.ok(win.seconds > 0 && win.storms >= 1);
+  let ev = sim.drainEvents();
+  const sated = ev.find((e) => e.type === 'sated');
+  assert.ok(sated && sated.seconds > 0 && sated.storms >= 1, 'sated event with stats');
+  assert.ok(sim.sated);
+  assert.equal(sim.state, 'play', 'play continues');
+  assert.ok(!ev.some((e) => e.type === 'ascent'));
+  // no drain, no starvation
+  sim.step(200);
+  assert.equal(sim.hunger, 1);
+  // hazards no longer kill: an armed blowfish bursts harmlessly, a predator passes
+  storm.state.creatures.push(makeFish(1, sim.player.angle + 0.3, 'armed'));
+  sim.step(6);
+  ev = sim.drainEvents();
+  assert.ok(ev.some((e) => e.type === 'explode' && e.harmless));
+  const pred = makeShark('pred', 1, sim.player.angle - 0.5, 1.5);
+  pred.cooldown = 99;
+  storm.state.creatures.push(pred);
+  sim.step(10);
+  ev = ev.concat(sim.drainEvents());
+  assert.ok(!ev.some((e) => e.type === 'death'));
+  assert.notEqual(sim.player.mode, 'dead');
+  // out to the outer lane, out into jump view, and the next launch leaves the planet
+  for (let k = 0; k < 6 && sim.player.mode !== 'jump'; k++) {
+    sim.step(Math.ceil(sim.beat) - sim.beat);
+    sim.input(1, sim.beat); sim.step(1);
+  }
+  assert.equal(sim.player.mode, 'jump');
+  sim.step(Math.ceil(sim.beat) - sim.beat);
+  sim.input(1, sim.beat);
+  ev = sim.drainEvents();
+  const asc = ev.find((e) => e.type === 'ascent');
+  assert.ok(asc, 'ascent event');
+  assert.ok(!ev.some((e) => e.type === 'launch'), 'no ordinary flight');
+  assert.equal(sim.state, 'ascent');
+  assert.equal(sim.player.mode, 'ascent');
+  assert.ok(asc.seconds > 0 && asc.eaten >= 1 && Math.abs(Math.hypot(asc.hx, asc.hy) - 1) < 1e-6);
+  // inputs are ignored from here on
+  sim.step(1);
+  assert.equal(sim.input(-1, Math.round(sim.beat)), null);
+  sim.step(2);
+  assert.equal(sim.player.mode, 'ascent');
+  assert.ok(sim.player.ascentT > 2.9);
+});
+
+test('a full bar alone does not end the run (no immediate win)', () => {
+  const sim = new Sim({ seed: 5 });
+  sim.hunger = 0.999;
+  // eat anything: the bot plays normally until the bar fills
+  const bot = new Bot();
+  let satedAt = null;
+  for (let b = 0; b < 3000 && sim.state === 'play'; b++) {
+    const d = bot.decide(sim); if (d) sim.input(d, sim.beat); sim.step(1);
+    if (sim.sated && satedAt === null) { satedAt = sim.beat; assert.equal(sim.state, 'play'); }
+  }
+  assert.ok(satedAt !== null);
+  assert.equal(sim.state, 'ascent');
+  assert.ok(sim.beat > satedAt, 'the finale comes after the bar fills, on a launch');
 });
 
 test('slow mode (default): an off-beat move happens slowly, resets the combo, keeps the tempo', () => {
@@ -405,7 +458,7 @@ test('a sloppy "human" bot (off-beat presses, hesitation) still wins', () => {
   for (let seed = 1; seed <= 4; seed++) {
     const sim = new Sim({ seed });
     runBot(sim, new Bot({ missRate: 0.06, lazy: 0.2, seed }), 12000);
-    assert.equal(sim.state, 'won', `seed ${seed}`);
+    assert.equal(sim.state, 'ascent', `seed ${seed}`);
   }
 });
 
@@ -429,7 +482,7 @@ test('speed sliders: movement scales, the beat does not; no tunnelling at 4x', (
   for (const speedScale of [0.5, 4]) {
     const sim = new Sim({ seed: 2, speedScale });
     runBot(sim, new Bot(), 12000);
-    assert.equal(sim.state, 'won', `won at ${speedScale}x`);
+    assert.equal(sim.state, 'ascent', `won at ${speedScale}x`);
   }
 });
 
@@ -937,7 +990,7 @@ test('figure-8: the bot wins on seeds full of figure-8 storms', () => {
   for (let seed = 1; seed <= 6; seed++) {
     const sim = new Sim({ seed, fig8: true, speedScale: 2 });
     runBot(sim, new Bot(), 4000, (s) => { for (const e of s.drainEvents()) if (e.type === 'arrive' && s.activeStorm.fig8) visits++; });
-    if (sim.state === 'won') wins++;
+    if (sim.state === 'ascent') wins++;
   }
   assert.equal(wins, 6);
   assert.ok(visits >= 3, `visited figure-8s (${visits})`);

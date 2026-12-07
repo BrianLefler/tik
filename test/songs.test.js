@@ -96,3 +96,27 @@ test('tempo-driven song changes never flap, even with the fastest tempo rise', (
   }
   assert.ok(MIN_SONG_BARS >= 24 && MIN_SONG_BARS <= 32);
 });
+
+test('the finale: a major-key piece in the song\'s key that resolves to the tonic', async () => {
+  const { finaleScore, MODES: M, SONGS: S } = await import('../src/songs.js');
+  const major = new Set(M.ionian);
+  for (const s of S) {
+    for (const bpm of [s.range[0], s.range[1]]) {
+      const f = finaleScore(s.tonic, bpm);
+      assert.equal(f.key % 12, s.tonic % 12, 'keeps the song\'s tonic');
+      assert.ok(f.end > 11 && f.end < 21, `${s.name} at ${bpm}: ${f.end.toFixed(1)} s`);
+      // after the pickup every pitched note is in the major scale
+      for (const n of f.notes) {
+        if (n.at < f.notes.find((x) => x.part === 'crash').at - 1e-9) continue;
+        for (const m of n.midis || (n.midi !== undefined ? [n.midi] : [])) assert.ok(major.has(((m - f.key) % 12 + 12) % 12), `${s.name}: ${m} out of key`);
+      }
+      // the last chord is the tonic major triad, and the last melody note is the tonic
+      const last = f.notes.filter((n) => n.at >= f.cadence - 1e-9);
+      const pad = last.find((n) => n.part === 'pad');
+      assert.deepEqual([...new Set(pad.midis.map((m) => (m - f.key) % 12))].sort((a, b) => a - b), [0, 4, 7]);
+      assert.equal((last.find((n) => n.part === 'lead').midi - f.key) % 12, 0);
+      // nothing starts after the cadence except the final flourish
+      assert.ok(f.notes.every((n) => n.at <= f.cadence + 1));
+    }
+  }
+});

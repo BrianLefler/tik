@@ -16,6 +16,12 @@ import { buildShark, buildBlowfish, loadCreatureTextures, ACCENT } from './model
 
 const TAU = Math.PI * 2;
 const tmpC = new THREE.Color();
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+const _p = new THREE.Vector3(), _p2 = new THREE.Vector3(), _p3 = new THREE.Vector3(), _p4 = new THREE.Vector3(), _p5 = new THREE.Vector3();
+const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion();
+const _m = new THREE.Matrix4();
+const smooth = (x) => x * x * (3 - 2 * x);
+const ASCENT = { planetR: 600 };
 
 const GradeShader = {
   uniforms: {
@@ -266,6 +272,9 @@ export class Renderer {
           this.clearModels();
           this.cam.init = false;
           break;
+        case 'ascent':
+          this.startAscent(e);
+          break;
       }
     }
   }
@@ -298,11 +307,13 @@ export class Renderer {
     this.breath = Math.exp(-frac * 6);
 
     const jumpMode = sim.inJumpView;
-    const tgt = p.mode === 'jump' ? sim.jumpTarget() : null;
+    const asc = this.asc;
+    if (asc) asc.t += dt;
     this.frameNo = (this.frameNo || 0) + 1;
 
     // ---- storm-data window for the cloud shader (every cell, no capacity limit)
     const c = this.cam;
+    if (asc) { c.fx = asc.gx; c.fy = asc.gy; } // the finale: the storm window stays on the planet below
     const oi = Math.round(c.fx / CFG.cell) - GRID / 2, oj = Math.round(c.fy / CFG.cell) - GRID / 2;
     const gridStorms = [];
     for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
@@ -312,7 +323,8 @@ export class Renderer {
     this.updateLanes(sim, gridStorms, dtBeats);
 
     // ---- creatures of every storm that can be on screen (inside the frustum and the haze)
-    const visible = this.visibleStorms(sim);
+    // (in the finale the creatures are left behind once the climb is under way)
+    const visible = asc && asc.t > 2.2 ? [] : this.visibleStorms(sim);
     const seen = new Set();
     this.dots.count = 0;
     const camP = this.camera.position;
@@ -337,15 +349,24 @@ export class Renderer {
       if (!seen.has(id)) { this.scene.remove(m.model.root); this.models.delete(id); }
     }
 
-    this.updatePlayer(sim, beat, dt, frac);
-    this.updateCamera(sim, dt, playing);
+    if (asc) { this.updateAscent(sim, dt, frac); }
+    else {
+      this.updatePlayer(sim, beat, dt, frac);
+      this.updateCamera(sim, dt, playing);
+    }
 
     // clouds + matching fog for everything in the scene
     const hi = p.mode === 'stream' || p.mode === 'glide' || p.mode === 'flounder' ? (p.glide ? p.glide.toRing : p.ring) : -1;
     this.orbitVis += ((jumpMode ? 1 : 0) - this.orbitVis) * Math.min(1, dt * 5);
     const fwd = this.camMode === 'forward' && playing;
     const h = this.camera.position.y;
-    const fadeNear = fwd ? 30 + h * 0.9 : c.dist * 1.1, fadeFar = fwd ? 165 + h * 2.4 : c.dist * 2.8 + 40;
+    let fadeNear = fwd ? 30 + h * 0.9 : c.dist * 1.1, fadeFar = fwd ? 165 + h * 2.4 : c.dist * 2.8 + 40;
+    if (asc) {
+      // the haze thins as you climb: the whole visible cap stays clear, a little haze at the limb
+      const alt = Math.max(0, asc.alt || 0), k = smooth(Math.min(1, asc.t / 1.5));
+      fadeNear += (Math.max(fadeNear, 120 + 3 * alt) - fadeNear) * k; fadeFar += (Math.max(fadeFar, 420 + 6 * alt) - fadeFar) * k;
+      if (asc.space > 0) { fadeNear += (2e4 - fadeNear) * asc.space; fadeFar += (4e4 - fadeFar) * asc.space; }
+    }
     this.fadeNear = fadeNear; this.fadeFar = fadeFar;
     this.scene.fog.near = fadeNear; this.scene.fog.far = fadeFar;
     const flow = gridStorms
@@ -358,6 +379,7 @@ export class Renderer {
       cellAt: (i, j) => sim.world.cell(i, j), laneState: (st) => this.lanes.get(st.id),
       activeId: storm.id, flow, hi, orbit: this.orbitVis, sag: this.flounderFx,
     });
+    if (asc) this.ascentUniforms(asc);
 
     this.fx.update(dt);
     this.flash *= Math.exp(-dt * 6);
@@ -368,12 +390,127 @@ export class Renderer {
     g.uFlounder.value = this.flounderFx;
     g.uFlash.value = this.flash;
     g.uJump.value = this.jumpFx;
-    this.bloom.strength = 0.8 + pulse * 0.25;
+    this.bloom.strength = 0.8 + pulse * 0.25 * (asc ? 1 - asc.space : 1);
 
     this.gl.setRenderTarget(this.cloudRT);
     this.gl.render(this.clouds.scene, this.camera);
     this.gl.setRenderTarget(null);
     this.composer.render(dt);
+  }
+
+  // ---------------------------------------------------------------- the finale
+  /**
+   * The ascent: the sated shark leaps up and out of the atmosphere. The deck is bent
+   * onto a sphere in the vertex shader (arc length kept, so the clouds stay put) and the
+   * camera follows, then pulls back until the banded planet is a ball against the stars.
+   */
+  startAscent(e) {
+    const hx = e.hx, hy = e.hy;
+    this.asc = {
+      t: 0, gx: e.x, gy: e.y, hx, hy, R: ASCENT.planetR, space: 0,
+      pos0: this.camera.position.clone(), quat0: this.camera.quaternion.clone(), fov0: this.camera.fov,
+      side: Math.random() < 0.5 ? -1 : 1,
+    };
+    for (const [, m] of this.models) m.model.root.visible = true;
+  }
+  endAscent() {
+    this.asc = null;
+    const u = this.clouds.uniforms;
+    u.uBend.value = 0; u.uAsc.value = 0; u.uSpace.value = 0;
+    this.camera.near = 0.5; this.camera.far = 1500;
+    this.player.body.rotation.z = 0;
+    if (this.player.shadow) this.player.shadow.visible = true;
+    this.cam.init = false;
+  }
+  /** shark altitude (world units) and distance travelled along the heading, at t seconds */
+  ascentPath(t) {
+    const A = 0.45 + 2.2 * t * t + 25 * (Math.exp(0.3 * t) - 1);
+    return { A, S: 7 * t + 0.3 * (A - 0.45) };
+  }
+  updateAscent(sim, dt, frac) {
+    const a = this.asc, t = a.t, R = a.R;
+    const H = _v1.set(a.hx, 0, -a.hy), UP = _v2.set(0, 1, 0);
+    // a little off-axis (less in portrait, where the frame is narrow)
+    const SIDE = _v3.crossVectors(H, UP).multiplyScalar(a.side * Math.min(1, this.camera.aspect) ** 2);
+    const { A, S } = this.ascentPath(t);
+    const n1 = this.ascentPath(t + 0.05);
+    const shark = _p.set(a.gx, 0, -a.gy).addScaledVector(H, S).addScaledVector(UP, A);
+    // ---- camera: early, a chase from behind and below; later the composed shot looking down
+    // past the shark at the limb (the limb in the lower part of the frame, the shark above)
+    const D = 11 + 0.55 * A;
+    let Ac = A + 0.6 * D;
+    let thC = 0, thS = 0;
+    for (let k = 0; k < 2; k++) {
+      const dip = Math.acos(R / (R + Math.max(1, Ac)));
+      thC = -(dip - 0.22);
+      thS = thC + 0.2;
+      Ac = A - D * Math.sin(thS);
+    }
+    const late = _q1.set(0, 0, 0, 1);
+    const lp = _p2.copy(shark).addScaledVector(H, -D * Math.cos(thS)).addScaledVector(UP, -D * Math.sin(thS)).addScaledVector(SIDE, D * 0.18);
+    const look = _p3.copy(lp).addScaledVector(H, Math.cos(thC)).addScaledVector(UP, Math.sin(thC));
+    _m.lookAt(lp, look, UP); late.setFromRotationMatrix(_m);
+    // early: above and behind, looking down past the shark at the deck curving away
+    const ep = _p4.copy(shark).addScaledVector(H, -(10 + 2 * t)).addScaledVector(UP, 3 + 0.12 * A).addScaledVector(SIDE, 3);
+    const eLook = _p5.copy(shark).addScaledVector(H, 8).addScaledVector(UP, -(2 + 0.25 * A));
+    _m.lookAt(ep, eLook, UP); const early = _q2.setFromRotationMatrix(_m);
+    const w = smooth(Math.min(1, Math.max(0, (t - 1.2) / 4.5)));
+    const cam = this.camera;
+    cam.position.lerpVectors(ep, lp, w);
+    cam.quaternion.slerpQuaternions(early, late, w);
+    // hand over from the game camera over the first second
+    const k0 = smooth(Math.min(1, t / 1.1));
+    if (k0 < 1) { cam.position.lerpVectors(a.pos0, cam.position, k0); _q3.copy(a.quat0).slerp(cam.quaternion, k0); cam.quaternion.copy(_q3); }
+    cam.fov = a.fov0 + (50 - a.fov0) * smooth(Math.min(1, t / 4));
+    cam.far = Math.max(1500, (A + D) * 4 + 2 * R);
+    cam.near = Math.min(4, 0.5 + D * 0.02);
+    cam.updateProjectionMatrix();
+    this.cam.ex = cam.position.x; this.cam.ey = -cam.position.z;
+    a.space = smooth(Math.min(1, Math.max(0, (cam.position.y - 40) / 420)));
+    a.alt = cam.position.y;
+    // ---- the shark: nose up along its climb, kept readable as it recedes, then a glint
+    const m = this.player;
+    m.root.visible = true;
+    m.root.position.copy(shark);
+    const fade = 1 - 0.8 * smooth(Math.min(1, Math.max(0, (t - 8) / 7)));
+    m.root.scale.setScalar(this.playerScale * Math.max(1, D / 15) * fade);
+    m.root.rotation.y = Math.atan2(a.hy, a.hx);
+    const pitch = Math.atan2(n1.A - A, n1.S - S);
+    m.body.rotation.z = pitch * 0.85;
+    if (m.shadow) m.shadow.visible = false;
+    this.animateShark(m, t * 1.6, 0, 1.6);
+    m.glow.color.copy(ACCENT.player).multiplyScalar(1.4 + 0.8 * Math.exp(-frac * 6) + 1.5 * (1 - fade));
+    // a glowing contrail, laid evenly along this frame's stretch of the climb
+    const sz = m.root.scale.y;
+    const last = a.last || shark.clone();
+    for (let i = 0; i < 8; i++) {
+      const f = (i + Math.random()) / 8;
+      const x = last.x + (shark.x - last.x) * f, y = last.y + (shark.y - last.y) * f, z = last.z + (shark.z - last.z) * f;
+      this.fx.emit(x - Math.cos(pitch) * a.hx * sz + (Math.random() - 0.5) * 0.15 * sz, -z - Math.cos(pitch) * a.hy * sz + (Math.random() - 0.5) * 0.15 * sz,
+        y - Math.sin(pitch) * sz, 0, 0, 0, tmpC.setRGB(0.3, 0.6, 0.72).multiplyScalar(0.3), 0.2 * sz, 1.1, 0.5);
+    }
+    a.last = (a.last || new THREE.Vector3()).copy(shark);
+    // the creatures stay behind on the deck
+    if (t > 2.2) for (const [, e] of this.models) e.model.root.visible = false;
+  }
+  ascentUniforms(a) {
+    const u = this.clouds.uniforms, R = a.R;
+    u.uBend.value = smooth(Math.min(1, a.t / 2.5));
+    u.uPlanetR.value = R;
+    u.uGround.value.set(a.gx, -a.gy);
+    u.uPC.value.set(a.gx, -R, -a.gy);
+    u.uAsc.value = smooth(Math.min(1, Math.max(0, (a.t - 1) / 5)));
+    // the sun: behind the camera's shoulder, a little to the side
+    // the sun: roughly behind the camera (the face we see is lit), off to one side for a terminator
+    const cp = this.camera.position;
+    _v1.set(cp.x - a.gx, cp.y + R, cp.z + a.gy).normalize();
+    u.uSun.value.copy(_v1).addScaledVector(_v2.set(a.hy, 0, a.hx).multiplyScalar(0.7 * a.side), 1).addScaledVector(_v3.set(a.hx, 0, -a.hy), 0.25).normalize();
+    u.uSpace.value = a.space;
+    u.uPulse.value *= 1 - a.space;
+    this.clouds.mesh.scale.set(2 * R * 1.8, 1, 2 * R * 1.8);
+    this.clouds.mesh.position.set(a.gx, -0.01, -a.gy);
+    this.scene.fog.near = 2e4; this.scene.fog.far = 4e4;
+    this.dots.count = 0;
   }
 
   /** storms whose bounding sphere is inside the camera frustum and the haze; materialised on a budget */

@@ -61,7 +61,7 @@ control, and a change is only clean **on the beat**.
   the audio clock), against the beat as you *hear* it: the audio clock minus the output latency (a
   typical 30 ms on iPhone/iPad and 15 ms elsewhere when the browser does not report it), the compressor's
   6 ms look-ahead and your **Audio offset** (positive = judge later). The world's beat pulse is drawn one
-  frame ahead so it peaks as the kick is heard. The win and death screens, and the **Timing** section of the
+  frame ahead so it peaks as the kick is heard. The end and death screens, and the **Timing** section of the
   settings (this run and all runs, with a reset), show every press across the beat with the window
   marked, early / late shares, near misses and the mean and median offset. With 12+ presses and a
   median more than 15 ms off, a one-tap button shifts the audio offset by that much.
@@ -97,7 +97,15 @@ control, and a change is only clean **on the beat**.
   A **juvenile** is about half your length, stubby and big-eyed, pale with bright green markings, a green
   glow and a green wake. Their hit shape is a capsule along the body, so a predator's tail is as
   dangerous as its jaws, while a juvenile is a small mouthful. Neither reaches into the next lane.
-- Fill the **satiety** meter to win. It drains slowly, and if it empties you starve.
+- Fill the **satiety** meter. It drains slowly, and if it empties you starve.
+- **Sated.** When the meter fills it stays full and glows: no more drain, no more starving, and
+  nothing can hurt you (a blowfish bursts harmlessly against you, a predator slides past). Play goes
+  on; the edge hint says *Sated — leap to leave*. The next launch (outward into jump view, outward
+  again) is the finale: the shark leaps up and out of the atmosphere, the camera follows and pulls
+  back, the horizon bends, and the banded planet falls away below, a ball against the stars with a
+  thin rim of atmosphere and its storms shrunk to ovals. A triumphant piece plays over it. Inputs are
+  ignored during the climb (after about 4 seconds a tap or key skips ahead), then the end screen fades
+  in with the run's stats, your timing and *Dive again*.
 - Dying sends you back to the first storm with the same map.
 - **Leaping:** from the outermost stream, move outward on the beat to enter jump view: you circle the
   launch orbit while the camera climbs high above the clouds. There is no aiming line: your shark's nose
@@ -149,7 +157,14 @@ so the music *is* the beat: the kick lands on every beat in every section.
   next song comes in on a bar line after a fill and riser, but never before the song has had 28 bars:
   with a fast rise a song follows the tempo past its band rather than flapping between songs. Jump view thins the arrangement; the flight
   gets a riser and a high-pass sweep; **landing is the drop**: the current song jumps to its drop, or a
-  new storm gets a new song after about 40 bars. Death and winning have their own stingers.
+  new storm gets a new song after about 40 bars. Death and filling the meter have their own stingers.
+- **Escape Velocity**, the finale: on the leap out, the song stops on the next beat and a short
+  major-key piece takes over from its key and tempo. One pickup bar at the current tempo climbs
+  ♭VI–♭VII into the song's tonic made major while a riser opens the filters and the tempo eases to
+  112–132 BPM; then a fanfare over I–IV–vi–V–IV–V with driving bass, four-on-the-floor kick, bell
+  arpeggios and tom fills, ending on a held tonic chord that rings out (about 16–19 s in all). Offline
+  renders peak at −1.4 to −2.3 dBFS with no clipped samples, sit within ±0.6 LU of the songs, decay to
+  silence and leave no audio nodes behind.
 - Game sounds are part of the music: eating plays a note from the current chord on the next 16th
   (climbing with a run of meals), and explosions and landings are tuned to the song's key.
 - Mixing: sidechain ducking from the kick, generated-impulse convolution reverb, tempo-synced delay,
@@ -205,6 +220,9 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
   no tempo creep, slow drift into jump view, two-beat launch wind-up, slow cancel) and floundering
 - eating, slowfish waking into blowfish (and blowfish sinking away), fixed current directions
 - death and restart, and starvation
+- sated: the bar stays full with no drain, hazards no longer kill, play continues, and the next launch
+  starts the ascent (no ordinary flight; stats in the event; inputs ignored from then on); a full bar
+  alone never ends the run
 - jump view, cancelling and launching. Every launch must land in another storm (straight line, or the
   fallback bend), and the tempo stays put.
 - the speed sliders: speed scales linearly, and there is no tunnelling at 4×
@@ -229,8 +247,11 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 - input timing (`test/timing.test.js`): event timestamps map onto the audio clock (not handler time),
   latency and offset compensation, the Safari latency fallback, and the timing statistics and suggestion
 - the soundtrack data (`test/songs.test.js`): every song is complete and in key, the form has its five
-  sections, every reachable tempo has at least two songs, and song choice avoids repeats
-- whole games: a perfect bot and a sloppy one must both win stage one at 2×, with smoke runs at 0.5× and 4×
+  sections, every reachable tempo has at least two songs, and song choice avoids repeats; the finale
+  keeps each song's tonic, is entirely in the major key after the pickup, lasts 11–21 s and resolves to
+  the tonic chord and note
+- whole games: a perfect bot and a sloppy one must both fill the bar and leave (the ascent) at 2×, with
+  smoke runs at 0.5× and 4×. Sated, the bot heads for the outer lane and leaps.
 
 ## Layout
 
@@ -238,11 +259,12 @@ The simulation in `src/sim/` is pure: no three.js, DOM or audio. It is stepped i
 index.html, style.css      page, HUD markup, import map
 src/main.js                bootstrap: clock ↔ sim ↔ audio ↔ renderer ↔ HUD, input, autoplay
 src/clock.js               lookahead beat clock (audio clock or performance.now)
-src/audio.js               synth voices, mixer and sequencer for the songs, game sounds (WebAudio)
-src/songs.js               the songs as data, song form, harmony and tempo-based song choice
+src/audio.js               synth voices, mixer and sequencer for the songs and the finale, game sounds (WebAudio)
+src/songs.js               the songs and the finale as data, song form, harmony and tempo-based song choice
 src/hud.js                 DOM HUD, popups, tutorial hints, overlays
-src/render/renderer.js     scene, camera, post-processing (bloom, grade, vignette)
-src/render/clouds.js       gas-giant cloud shader with the storm lanes, plus sky dome (reduced resolution)
+src/render/renderer.js     scene, cameras (and the ascent), post-processing (bloom, grade, vignette)
+src/render/clouds.js       gas-giant cloud shader with the storm lanes, plus sky dome (reduced resolution);
+                           the finale bends the deck onto a sphere and turns the sky to stars
 src/render/models.js       shark and lowfish meshes and painted-hide materials
 assets/creatures/          hide textures (loaded in the background; flat fallback colour until then)
 src/render/fx.js           particles, shockwaves, screen shake

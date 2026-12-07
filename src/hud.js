@@ -63,7 +63,8 @@ export class HUD {
         case 'restart':
           this.el.dead.classList.add('hidden');
           break;
-        case 'win': this.showWin(e); break;
+        case 'sated': this.el.meter.classList.add('sated'); break;
+        case 'ascent': this.el.hud.classList.add('leaving'); break;
       }
     }
   }
@@ -129,10 +130,15 @@ export class HUD {
     ];
     this.el.winStats.innerHTML = rows.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join('');
     this.el.win.classList.remove('hidden');
+    this.el.win.classList.add('fadein');
     this.el.hud.classList.add('hidden');
     this.el.hint.classList.remove('show');
   }
-  hideWin() { this.el.win.classList.add('hidden'); this.el.hud.classList.remove('hidden'); }
+  hideWin() {
+    this.el.win.classList.add('hidden'); this.el.win.classList.remove('fadein');
+    this.el.hud.classList.remove('hidden', 'leaving');
+    this.el.meter.classList.remove('sated');
+  }
 
   update(sim) {
     const bpm = Math.round(sim.effBpm);
@@ -144,7 +150,7 @@ export class HUD {
     const h = Math.round(sim.hunger * 1000);
     if (h !== this.lastHunger) {
       this.el.fill.style.width = (sim.hunger * 100).toFixed(1) + '%';
-      this.el.meter.classList.toggle('low', sim.hunger < 0.12);
+      this.el.meter.classList.toggle('low', sim.hunger < 0.12 && !sim.sated);
       this.lastHunger = h;
     }
     this.updateHint(sim);
@@ -158,7 +164,8 @@ export class HUD {
     const inFirst = sim.activeId === '0,0' && sim.visited.size === 1;
     const sides = this.touch && this.sides;
     const up = sides ? '<b>tap the outer side</b>' : this.up, down = sides ? 'the inner side' : this.down;
-    if (sim.state === 'won' || p.mode === 'dead' || p.mode === 'flight') hint = '';
+    if (sim.state !== 'play' || p.mode === 'dead' || p.mode === 'flight') hint = '';
+    else if (sim.sated) hint = 'Sated — leap to leave';
     else if (p.mode === 'jump') hint = this.tut.jumped ? ''
       : `Aim with your nose: ${up} on the beat to leap · ${down} back`;
     else if (inFirst) {

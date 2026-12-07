@@ -8,7 +8,7 @@
 //   reverb (generated IR) / tempo-synced delay ─────┘
 //   sfx ───────────────────────────────────────────────────────────────────────────→ master
 //   master → compressor → makeup → soft limiter → out (mute) → destination
-import { SONGS, FORM_START, sectionAt, chordAt, chordMidis, degMidi, pickSong, inRange, tempoSwitchDue } from './songs.js';
+import { SONGS, FORM_START, sectionAt, chordAt, chordMidis, degMidi, pickSong, inRange, tempoSwitchDue, FINALE, finaleScore } from './songs.js';
 import { CFG } from './sim/config.js';
 
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
@@ -112,7 +112,7 @@ export class Music {
     this.applySong(this.ctx.currentTime);
   }
 
-  get song() { return SONGS[this.songIdx]; }
+  get song() { return this.override || SONGS[this.songIdx]; }
   get trackName() { return this.song.name; }
 
   makeNoise() {
@@ -559,6 +559,8 @@ export class Music {
     if (this.stepTimes.length > 8) this.stepTimes.shift();
     const s16 = step % 16, gBar = Math.floor(step / 16);
     this.curBar = gBar; this.curS16 = s16;
+    this.lastStep = { step, t };
+    if (this.fin) { this.pumpFinale(t + 0.3); return; } // the finale plays instead of the song
     if (!this.started) {
       this.started = true;
       this.bar0 = gBar; this.songSince = gBar;
@@ -703,6 +705,72 @@ export class Music {
     // tempo-synced delay, section brightness
     this.delay.delayTime.setTargetAtTime(Math.min(2.4, this.song.fx.delay * spb), t, 0.05);
     this.toneLP.frequency.setTargetAtTime(Math.min(18000, this.L.bright), t, 0.15);
+  }
+
+  // ------------------------------------------------------------ the finale
+  /**
+   * "Escape Velocity" for the ascent: the song stops on the next beat and the finale
+   * picks up from its key and tempo (see finaleScore). Notes are scheduled a little
+   * ahead as the clock steps (pumpFinale), never all at once. Returns its length (s).
+   */
+  victory() {
+    const c = this.ctx;
+    const score = finaleScore(this.song.tonic, this.bpm);
+    // the next beat of the running grid
+    let t0 = c.currentTime + 0.05;
+    if (this.lastStep) {
+      const st = this.spb / 4, { step, t } = this.lastStep;
+      t0 = t + (4 - (step % 4)) * st;
+      while (t0 < c.currentTime + 0.03) t0 += this.spb;
+      while (t0 - this.spb >= c.currentTime + 0.03) t0 -= this.spb; // (a long look-ahead)
+    }
+    // fresh buses: whatever the song had already scheduled fades out with the old ones
+    for (const g of [this.duck, this.drums]) { g.gain.cancelScheduledValues(c.currentTime); g.gain.setTargetAtTime(0, t0 - 0.02, 0.04); }
+    this.duck = c.createGain(); this.duck.connect(this.toneLP);
+    this.delayTone.connect(this.duck);
+    this.drums = c.createGain(); this.drums.gain.value = 0.9; this.drums.connect(this.musicGain);
+    this.kickBus = c.createGain(); this.kickDrive = c.createWaveShaper(); this.kickBus.connect(this.kickDrive).connect(this.drums);
+    this.dead = false;
+    this.override = { ...FINALE, tonic: score.key };
+    this.applySong(t0);
+    this.energy = 1;
+    this.spb = 60 / score.bpm;
+    // everything opens up over the pickup bar
+    const now = c.currentTime;
+    for (const [prm, v] of [[this.toneLP.frequency, 18000], [this.tape.frequency, 18000]]) {
+      prm.cancelScheduledValues(now); prm.setValueAtTime(Math.max(200, Math.min(18000, prm.value)), now);
+      prm.exponentialRampToValueAtTime(v, t0 + score.cadence * 0.12);
+    }
+    const hp = this.flightHP.frequency; hp.cancelScheduledValues(now); hp.setTargetAtTime(20, now, 0.05);
+    const mg = this.musicGain.gain; mg.cancelScheduledValues(now); mg.setTargetAtTime(1, now, 0.05);
+    this.fin = { t0, notes: score.notes, i: 0, score };
+    this.pumpFinale(c.currentTime + 0.3);
+    return t0 - c.currentTime + score.end;
+  }
+  pumpFinale(until) {
+    const f = this.fin;
+    while (f.i < f.notes.length && f.t0 + f.notes[f.i].at < until) {
+      const n = f.notes[f.i++], t = f.t0 + n.at;
+      switch (n.part) {
+        case 'kick': this.kick(t, n.vel); break;
+        case 'snare': this.snare(t, n.vel); break;
+        case 'hat': this.hat(t, n.vel, n.open); break;
+        case 'crash': this.crash(t, n.vel); break;
+        case 'tom': this.tom(t, n.midi, n.vel); break;
+        case 'riser': this.riser(t, n.dur, 0.16); break;
+        case 'pad': this.pad(t, n.midis, n.dur, n.vel); break;
+        case 'bass': this.bass(t, n.midi, n.dur, n.vel, n.acc); break;
+        case 'arp': this.pluck(t, n.midi, n.dur, n.vel, 'bell'); break;
+        case 'lead': this.lead(t, n.midi, n.dur, n.vel, 'saw'); break;
+        case 'bell': this.lead(t, n.midi, n.dur, n.vel, 'bell'); break;
+      }
+    }
+  }
+  /** back to the songs after the finale (a new run) */
+  endFinale() {
+    this.fin = null;
+    this.override = null;
+    this.applySong(this.ctx.currentTime);
   }
 
   // ------------------------------------------------------------ game events
@@ -886,14 +954,17 @@ export class Music {
       case 'bump':
         this.chime(now, song.tonic + 7, 0.025, 0.15);
         break;
-      case 'win': {
+      case 'sated': {
+        // the bar is full: a rising major arpeggio in the song's key (the song plays on)
         const t = this.nextSixteenth();
         const st = this.spb / 4;
         [0, 4, 7, 11, 14, 19].forEach((iv, i) => this.chime(t + i * st, song.tonic + 12 + iv, 0.075, 2.2));
         this.crash(t, 0.35);
-        this.requestSong(this.songIdx, FORM_START.breakdown, 'restart');
         break;
       }
+      case 'ascent':
+        this.finaleLen = this.victory();
+        break;
     }
   }
 }

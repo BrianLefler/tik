@@ -1,5 +1,6 @@
 // A pure autopilot. Call decide(sim) exactly on each integer beat; it returns
 // -1 (inward), 0 (stay) or +1 (outward). Used by Node tests and ?autoplay=1.
+// It eats until sated, then heads for the outer lane and leaps out (the finale).
 import { CFG } from './config.js';
 import { lanePerimeter, TAU } from './geom.js';
 import { mulberry32 } from './rng.js';
@@ -51,13 +52,15 @@ export class Bot {
     if (p.mode === 'jump') return this.decideJump(sim);
     this.jumpBeats = 0;
     if (p.mode !== 'stream' && p.mode !== 'glide') return 0;
-    const leaving = this.priority === 'balanced' && this.shouldLeave(sim, storm);
+    // sated: head for the outer lane and leap (the finale)
+    const leaving = sim.sated || (this.priority === 'balanced' && this.shouldLeave(sim, storm));
     if (leaving && p.ring === storm.n - 1 && !p.glide) return 1;
     return this.plan(sim, storm, leaving);
   }
 
   decideJump(sim) {
     this.jumpBeats++;
+    if (sim.sated) return 1; // the finale: leap out of the atmosphere
     const t = sim.jumpTarget();
     if (!t.storm) return 0;
     const fresh = !sim.visited.has(t.storm.id);
@@ -276,7 +279,7 @@ export function runBot(sim, bot, maxBeats, onBeat) {
       sim.step(1);
     }
     if (onBeat && onBeat(sim) === false) break;
-    if (sim.state === 'won') break;
+    if (sim.state === 'ascent') break;
   }
   return sim;
 }

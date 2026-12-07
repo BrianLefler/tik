@@ -184,11 +184,14 @@ function start() {
 }
 
 function newRun() {
+  renderer.endAscent();
+  finale = null;
   sim = new Sim({ seed: (Math.random() * 1e9) >>> 0, beat: sim.beat, speedScale: settings.speed, prepScale: settings.prep, offbeatMode: settings.offbeat, rise: settings.rise / 100, window: settings.window / 100, fig8: opt.fig8 });
   bot = opt.autoplay ? new Bot() : null;
   renderer.clearModels();
   renderer.cam.init = false;
   hud.hideWin();
+  if (music) { music.endFinale(); music.event({ type: 'restart' }, sim); }
   timing.run = [];
   hud.tut = { moved: true, ate: true, jumpHint: true, jumped: true, startBeat: null };
 }
@@ -271,7 +274,7 @@ window.addEventListener('keydown', (e) => {
   if (k === '[') { nudgeLatency(-10); return; }
   if (k === ']') { nudgeLatency(10); return; }
   if (!playing) { start(); return; }
-  if (sim.state === 'won' && (k === 'Enter' || k === ' ')) { newRun(); return; }
+  if (sim.state === 'ascent') { finaleInput(k === 'Enter' || k === ' '); return; }
   const fwd = renderer.camMode === 'forward';
   if (['ArrowUp', 'w', 'W'].includes(k)) { e.preventDefault(); move(1, e.timeStamp); }
   else if (['ArrowDown', 's', 'S'].includes(k)) { e.preventDefault(); move(-1, e.timeStamp); }
@@ -281,7 +284,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('pointerdown', (e) => {
   if (e.target.closest && e.target.closest('button, input, #settings')) return;
   if (!playing) { start(); return; }
-  if (sim.state === 'won') return;
+  if (sim.state === 'ascent') { finaleInput(false); return; }
   if (renderer.camMode === 'forward') move(renderer.sideToDir(e.clientX < window.innerWidth / 2 ? -1 : 1, sim), e.timeStamp);
   else move(e.clientY < window.innerHeight / 2 ? 1 : -1, e.timeStamp);
 }, { passive: true });
@@ -289,6 +292,25 @@ document.addEventListener('visibilitychange', () => {
   if (!playing) return;
   if (document.hidden) clock.pause(); else clock.resume();
 });
+
+// ---------------------------------------------------------------- the finale
+// A sated launch ends the run: the ascent plays (inputs ignored), then the end overlay
+// fades in. After a few seconds a tap or key skips straight to the overlay.
+let finale = null;
+function startFinale(e) {
+  const len = music && music.finaleLen ? music.finaleLen : 16;
+  finale = { t0: performance.now(), showAt: Math.max(12, len - 1.5), stats: e, shown: false };
+}
+function finaleInput(again) {
+  if (!finale) return;
+  if (finale.shown) { if (again) newRun(); return; }
+  if ((performance.now() - finale.t0) / 1000 > 4) showFinale();
+}
+function showFinale() {
+  if (!finale || finale.shown) return;
+  finale.shown = true;
+  hud.showWin(finale.stats);
+}
 
 // ---------------------------------------------------------------- loop
 const pending = [];
@@ -326,6 +348,8 @@ function frame(now) {
     renderer.handleEvents(events, sim);
     hud.handleEvents(events, sim, (x, y, h) => renderer.project(x, y, h));
     if (music) for (const e of events) music.event(e, sim);
+    for (const e of events) if (e.type === 'ascent') startFinale(e);
+    if (finale && !finale.shown && (performance.now() - finale.t0) / 1000 >= finale.showAt) showFinale();
     hud.update(sim);
   } else {
     dtBeats = dt * 84 / 60;

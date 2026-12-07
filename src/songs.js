@@ -245,3 +245,110 @@ export const SONGS = [
   },
 ];
 for (const s of SONGS) { s.lead.mA = parseMel(s.lead.A); s.lead.mB = parseMel(s.lead.B); }
+
+// ---------------------------------------------------------------- the finale
+// "Escape Velocity": a short, triumphant major-key piece for the ascent. It picks
+// up from the song that was playing: one pickup bar at the current tempo whose
+// borrowed bVI - bVII climbs into the new key's I (the song's tonic, made major),
+// while the tempo eases to the fanfare's. Then I IV vi V IV V and a held I.
+export const FINALE = {
+  name: 'Escape Velocity',
+  mode: 'ionian',
+  kit: { kick: { f0: 170, f1: 50, decay: 0.38, click: 0.25, drive: 0.3, sub: 0.3 }, snare: ['snare', 'clap'], snareVel: 0.9, hat: { hp: 8800, vel: 0.85 } },
+  bass: { voice: 'saw', oct: -1 },
+  pad: { voice: 'warm', bright: 1 },
+  lead: { voice: 'saw', oct: 0 },
+  arp: { voice: 'bell' },
+  fx: { rev: 0.55, delay: 0.75, fb: 0.3 },
+  trim: 0.9,
+  prog: [0, 3, 5, 4, 3, 4],                            // I IV vi V IV V, then I
+  // the fanfare, one string per bar: "step:degree:length" (sixteenths; 7 = the octave)
+  mel: [
+    '0:7:6 6:4:2 8:7:4 12:9:4',                         // I   do' . sol do' mi'
+    '0:10:6 6:9:2 8:7:4 12:5:4',                        // IV  fa' mi' do' la
+    '0:9:6 6:7:2 8:5:4 12:7:4',                         // vi  mi' do' la do'
+    '0:8:8 8:6:2 10:8:2 12:11:4',                       // V   re' ti re' sol'
+    '0:12:6 6:11:2 8:10:4 12:9:4',                      // IV  la' sol' fa' mi'
+    '0:11:4 4:13:4 8:15:4 12:13:4',                     // V   sol' ti' re'' ti'
+  ],
+  final: 14,                                            // the last note: do''
+};
+FINALE.mMel = FINALE.mel.map(parseMel);
+
+/**
+ * The finale as a list of timed notes (pure; unit-tested).
+ * @param songTonic MIDI tonic of the song that was playing (sets the key)
+ * @param bpm the tempo it was playing at (the pickup bar keeps it)
+ * @returns {key, bpm, notes: [{at, part, midi | midis, dur, vel}], end}
+ *   times in seconds from the start of the pickup bar; `end` is when the last tail has rung out.
+ */
+export function finaleScore(songTonic, bpm) {
+  const key = 48 + (((songTonic - 48) % 12) + 12) % 12;  // the song's tonic, low register
+  const T = Math.max(112, Math.min(132, bpm));           // fanfare tempo
+  const sc = MODES.ionian;
+  const deg = (d) => key + 12 * Math.floor(d / 7) + sc[((d % 7) + 7) % 7];
+  const triad = (d) => [deg(d), deg(d + 2), deg(d + 4)];
+  const notes = [];
+  const add = (at, part, o) => notes.push({ at, part, ...o });
+  // ---- pickup bar at the old tempo, easing toward the new: bVI then bVII
+  const spb0 = 60 / bpm, spb1 = 60 / T;
+  const beatAt = (b) => { // b in 0..4: tempo glides linearly from bpm to T across the bar
+    let t = 0; const n = 32;
+    for (let i = 0; i < n; i++) { const x = (i + 0.5) / n * b; t += (spb0 + (spb1 - spb0) * x / 4) * b / n; }
+    return t;
+  };
+  const bVI = [key + 8, key + 12, key + 15], bVII = [key + 10, key + 14, key + 17];
+  add(0, 'riser', { dur: beatAt(4) });
+  add(0, 'pad', { midis: bVI, dur: beatAt(2), vel: 0.9 });
+  add(beatAt(2), 'pad', { midis: bVII, dur: beatAt(4) - beatAt(2), vel: 1 });
+  for (let b = 0; b < 4; b++) {
+    add(beatAt(b), 'kick', { vel: 0.85 });
+    const root = b < 2 ? key - 4 : key - 2;            // bVI / bVII below the tonic
+    add(beatAt(b), 'bass', { midi: root, dur: (beatAt(b + 0.5) - beatAt(b)) * 0.9, vel: 0.85, acc: true });
+    add(beatAt(b + 0.5), 'bass', { midi: root, dur: (beatAt(b + 1) - beatAt(b + 0.5)) * 0.9, vel: 0.7 });
+  }
+  // snare build: eighths, then sixteenths, getting louder
+  for (let s = 0; s < 16; s++) {
+    if (s < 8 && s % 2) continue;
+    add(beatAt(s / 4), 'snare', { vel: 0.3 + 0.6 * s / 15 });
+  }
+  // lead pickup: the bVII arpeggio climbing into the tonic
+  [[8, key + 14], [10, key + 17], [12, key + 22], [14, key + 26]].forEach(([s, m]) => add(beatAt(s / 4), 'lead', { midi: m, dur: (beatAt((s + 2) / 4) - beatAt(s / 4)) * 0.9, vel: 0.8 }));
+  // ---- the fanfare
+  const t1 = beatAt(4), bar = 4 * spb1, st = spb1 / 4;
+  FINALE.prog.forEach((d, i) => {
+    const t = t1 + i * bar;
+    const ch = triad(d);
+    add(t, 'pad', { midis: [...ch, deg(d + 7)], dur: bar, vel: 1 });
+    if (i === 0 || i === 4) add(t, 'crash', { vel: 0.34 });
+    for (let b = 0; b < 4; b++) {
+      add(t + b * spb1, 'kick', { vel: b ? 0.9 : 1 });
+      if (b % 2) add(t + b * spb1, 'snare', { vel: 1 });
+      add(t + b * spb1 + 2 * st, 'hat', { vel: 0.16, open: true });
+      add(t + b * spb1 + st, 'hat', { vel: 0.07 });
+      add(t + b * spb1 + 3 * st, 'hat', { vel: 0.07 });
+    }
+    // driving eighth-note bass on the root, octave pops on the off-beats of beat 4
+    for (let e = 0; e < 8; e++) add(t + e * 2 * st, 'bass', { midi: deg(d) - 12 + (e === 7 ? 12 : 0), dur: 2 * st * 0.85, vel: e % 2 ? 0.75 : 1, acc: e % 2 === 0 });
+    // sparkle: a bell arpeggio over the chord, sixteenths
+    for (let s = 0; s < 16; s++) add(t + s * st, 'arp', { midi: ch[[0, 1, 2, 1][s % 4]] + 24 + (s >= 8 ? 12 : 0), dur: st * 0.9, vel: s % 4 === 0 ? 0.05 : 0.035 });
+    for (const [s0, dg, len] of FINALE.mMel[i]) {
+      add(t + s0 * st, 'lead', { midi: deg(dg), dur: len * st * 0.95, vel: 1 });
+      add(t + s0 * st, 'bell', { midi: deg(dg) + 12, dur: len * st * 0.9, vel: 0.35 });
+    }
+    // fills into the second half and into the end
+    if (i === 3 || i === 5) [12, 13, 14, 15].forEach((s, k) => add(t + s * st, 'tom', { midi: key - 12 + [9, 7, 4, 0][k], vel: 0.6 + 0.1 * k }));
+  });
+  // ---- the cadence: a held tonic, everyone on the downbeat, then it rings out
+  const tf = t1 + FINALE.prog.length * bar;
+  const ring = Math.max(2.4, bar * 1.25);
+  add(tf, 'crash', { vel: 0.4 });
+  add(tf, 'kick', { vel: 1 });
+  add(tf, 'pad', { midis: [key, key + 4, key + 7, key + 12, key + 16], dur: ring, vel: 1.1 });
+  add(tf, 'bass', { midi: key - 12, dur: ring * 0.6, vel: 1, acc: true });
+  add(tf, 'lead', { midi: deg(FINALE.final), dur: ring * 0.7, vel: 1 });
+  add(tf, 'bell', { midi: deg(FINALE.final) + 12, dur: ring * 0.8, vel: 0.4 });
+  [0, 4, 7, 12, 16, 19].forEach((iv, k) => add(tf + k * st, 'arp', { midi: key + 24 + iv, dur: ring * 0.5, vel: 0.05 }));
+  notes.sort((a, b) => a.at - b.at);
+  return { key, bpm: T, notes, end: tf + ring + 0.8, cadence: tf };
+}
