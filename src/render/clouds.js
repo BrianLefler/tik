@@ -11,7 +11,7 @@ import { lanePerimeter } from '../sim/geom.js';
 export const MAXL = 12;  // lanes + launch orbit (phases) / lane boundaries, packed 4 per texel
 export const GRID = 28;  // storm-data window: GRID x GRID world cells around the camera
 const TPC = 9;           // texels per cell: A, B, 3x lane phases, 3x boundary phases, E (ellipse)
-const FLOW_STORMS = 6;   // nearest storms that swirl the deck
+const FLOW_STORMS = 8;   // nearest storms that swirl the deck and trail wakes
 
 const vert = /* glsl */ `
 varying vec2 vW;
@@ -100,7 +100,7 @@ vec2 flow(vec2 p, float t) {
     float r = length(l);
     float R = s.z * 1.6 + 4.0;
     float inf = exp(-pow(r / R, 2.0) * 1.6);
-    l = rot(-s.w * 0.15 * inf / (0.35 + r / R) * t) * l;
+    l = rot(s.w * 0.15 * inf / (0.35 + r / R) * t) * l;
     l.y *= e.z;
     q = s.xy + vec2(e.x * l.x - e.y * l.y, e.y * l.x + e.x * l.y);
   }
@@ -157,25 +157,23 @@ float bndPhase(int i, int k) { return pick(texelFetch(uStorms, ivec2(gCell.x * $
 float laneDir(float mask, float k) { return mod(floor(mask / exp2(k) + 0.001), 2.0) > 0.5 ? 1.0 : -1.0; }
 float h11(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
 
-// Direction is colour, everywhere: clockwise lanes are warm (amber / ochre / rust),
-// counter-clockwise lanes are cool (teal / steel blue / ice). var shifts a storm's
-// palette within each family; neighbouring same-direction lanes get different shades.
-vec3 laneTint(float dir, float k, float n, float var) {
-  float a = fract(var * 1.7 + k * 0.41);
-  vec3 c;
-  if (dir < 0.0) {
-    vec3 w1 = vec3(0.92, 0.66, 0.38), w2 = vec3(0.74, 0.47, 0.30), w3 = vec3(0.95, 0.84, 0.64);
-    c = a < 0.5 ? mix(w1, w2, a * 2.0) : mix(w2, w3, a * 2.0 - 1.0);
-  } else {
-    vec3 c1 = vec3(0.47, 0.60, 0.63), c2 = vec3(0.53, 0.58, 0.67), c3 = vec3(0.77, 0.83, 0.86); // slate / teal-grey: cool, but of the planet
-    c = a < 0.5 ? mix(c1, c2, a * 2.0) : mix(c2, c3, a * 2.0 - 1.0);
-  }
+// Lanes are made of the deck itself: the local deck colour pushed warm (clockwise:
+// its ochres and rusts) or cool (counter-clockwise: its slate and teal-greys), with
+// streaks running along the lane. amt: how strongly (the active storm is clearer).
+vec3 laneShade(vec3 base, float dir, float k, float sh, float amt) {
+  float lum0 = dot(base, vec3(0.3, 0.55, 0.15));
+  float lum = mix(lum0, 0.5, 0.3 * amt);                 // storms lift dark deck a little: findable, not flat
+  base *= lum / max(lum0, 0.02);
+  vec3 warm = vec3(lum) * vec3(1.26, 0.93, 0.62);
+  vec3 cool = vec3(lum) * vec3(0.80, 0.95, 1.05);
+  vec3 c = mix(base, dir < 0.0 ? warm : cool, amt);
   // same-direction neighbours: alternate a lighter and a deeper shade
-  return c * (0.84 + 0.2 * k / max(1.0, n - 1.0)) * (mod(k, 2.0) > 0.5 ? 0.78 : 1.08);
+  c *= mod(k, 2.0) > 0.5 ? 1.0 - 0.28 * amt : 1.0 + 0.1 * amt;
+  return c * mix(1.0, 0.42 + 0.95 * sh, 0.3 + 0.7 * amt);
 }
 
-// streaky cloud texture of one lane, in its own rotating frame
-vec3 laneCloud(vec3 tint, float ang, float r, float ph, float k, float seed) {
+// streak value (0..1) of one lane, in its own rotating frame
+float laneStreak(float ang, float r, float ph, float k, float seed) {
   float rk = uR0 + k * uSp;
   float Pk = max(3.0, floor(6.2831853 * (rk + gMd) / 2.6));
   float u = fract((ang - ph) / 6.2831853) * Pk;
@@ -183,30 +181,161 @@ vec3 laneCloud(vec3 tint, float ang, float r, float ph, float k, float seed) {
   float st = pfbm(vec2(u, v), Pk);
   float rid = 1.0 - abs(pnoise(vec2(u * 3.0, v * 1.5 + 3.0), Pk * 3.0) * 2.0);
   rid = pow(max(rid, 0.0), 4.0);
-  float sp = sin(2.0 * (ang - ph) + 2.5 * log(r + 0.5) + seed * 2.0);   // spiral arm, sheared by the lane
-  float sh = clamp(0.6 + st * 1.4 + rid * 0.4 + sp * 0.1, 0.0, 1.6);
-  return tint * (0.34 + 0.44 * sh);
+  float sp = sin(2.0 * (ang - ph) + 2.5 * log(max(r, 0.1) + 0.5) + seed * 2.0);   // spiral arm, sheared by the lane
+  return clamp(0.4 + st * 0.9 + rid * 0.25 + sp * 0.06, 0.0, 1.0);
+}
+
+// The lane bands of one storm at lane coordinates (ang, r), composited over col (the
+// deck here). d: offset from the storm centre (for the edge noise). Returns the colour.
+vec3 laneBands(vec3 col, vec2 d, float ang, float r, float n, float mask, float var, float isAct, float T) {
+  float laneOut = uR0 + (n - 1.0) * uSp;
+  float amt = isAct > 0.5 ? 0.72 : 0.32;
+  vec2 wq = d * 0.85 + var * 13.0;
+  float tw = noise(wq + vec2(T * 0.25, 0.0)) * 0.2 + noise(wq * 2.9 - vec2(0.0, T * 0.2)) * 0.08;
+  float fl0 = (r - uR0) / uSp;
+  float flw = fl0 + tw;
+  // the outermost lane dissolves into the deck over a broad, turbulent margin
+  float outerT = noise(wq * 0.35 - vec2(T * 0.06, 0.0)) * 0.9 + noise(wq * 1.3 + 7.0) * 0.35;
+  if (flw <= -1.2 || flw >= n + 1.6) return col;
+  float lo = floor(min(flw, n - 0.5));
+  float B = lo + 0.5;                                   // nearest boundary (between lo and lo+1)
+  float loC = clamp(lo, 0.0, n - 1.0), hiC = clamp(lo + 1.0, 0.0, n - 1.0);
+  float dLo = lo < 0.0 ? 0.0 : laneDir(mask, loC);
+  float dHi = lo + 1.0 > n - 1.0 ? 0.0 : laneDir(mask, hiC);
+  int bi = int(clamp(lo + 1.0, 0.0, 11.0));
+  float phB = bndPhase(0, bi);
+  float rB = max(0.8, uR0 + B * uSp + gMd);           // mean radius of the boundary
+  float NB = max(3.0, floor(6.2831853 * rB / 2.5));
+  float cellA = 6.2831853 / NB;
+  float aa = ang - phB;
+  float ci = floor(aa / cellA);
+  float hh = h11(mod(ci, NB) + B * 7.7 + var * 31.0);
+  float tc = aa / cellA - ci - 0.5;                     // -0.5..0.5 within the billow cell
+  float du = (tc - (hh - 0.5) * 0.3) * cellA * rB;
+  float win = smoothstep(0.5, 0.3, abs(tc));            // no rotation at cell edges: seamless
+  float dv = (flw - B) * uSp;
+  // counter-flowing neighbours roll up into Kelvin-Helmholtz billows;
+  // co-flowing neighbours (and the eye / deck edges) only feather.
+  float shear = 0.5 * (dHi - dLo);
+  float S = abs(shear) > 0.5 ? 2.0 * sign(shear) : (hh > 0.5 ? 0.6 : -0.6);
+  float edge = (lo < 0.0 || lo + 1.0 > n - 1.0) ? 1.0 : 0.0;
+  if (edge > 0.5) S *= 0.8;
+  S *= (0.25 + 1.1 * hh * hh) * (0.55 + 0.45 * amt);
+  float rc = 0.38 + 0.22 * hh;
+  float rot2 = S * win * exp(-(du * du + dv * dv) / (rc * rc));
+  float cs = cos(rot2), sn = sin(rot2);
+  vec2 qv = vec2(cs * du - sn * dv, sn * du + cs * dv);
+  float angW = ang + (qv.x - du) / rB;
+  float rW = r + (qv.y - dv);
+  float wisp = noise(vec2(qv.x * 1.6 + hh * 9.0, qv.y * 3.0) + T * 0.15) * 0.16;
+  float pulseK = uPulse * (isAct > 0.5 ? 0.35 : 0.0);
+  vec3 cLo = col, cHi = col;
+  if (lo >= 0.0) {
+    cLo = laneShade(col, dLo, loC, laneStreak(angW, rW, lanePhase(0, int(loC)), loC, var * 3.0), amt);
+    if (isAct > 0.5 && abs(loC - uHi) < 0.5) cLo *= 1.1;
+    cLo *= 1.0 + pulseK;
+  }
+  if (lo + 1.0 <= n - 1.0) {
+    cHi = laneShade(col, dHi, hiC, laneStreak(angW, rW, lanePhase(0, int(hiC)), hiC, var * 3.0), amt);
+    if (isAct > 0.5 && abs(hiC - uHi) < 0.5) cHi *= 1.1;
+    cHi *= 1.0 + pulseK;
+  }
+  float w;
+  if (lo + 1.0 > n - 1.0) {
+    // outer edge: a broad turbulent fade into the deck (no rim)
+    w = smoothstep(-0.55, 1.35, qv.y + wisp * 2.5 + outerT * uSp);
+  } else if (lo < 0.0) {
+    w = smoothstep(-0.4, 0.4, qv.y + wisp * 2.0);
+  } else {
+    w = smoothstep(-0.16, 0.16, qv.y + wisp);
+  }
+  vec3 lane = mix(cLo, cHi, w);
+  // co-flowing neighbours: a soft feathered trough of thinner cloud between them
+  if (edge < 0.5 && abs(shear) < 0.5) lane *= 1.0 - 0.3 * amt * exp(-pow((qv.y + wisp * 0.6) / 0.22, 2.0));
+  // kick ripple: on every beat a swell runs out from the eye through the active storm's lanes
+  if (isAct > 0.5) {
+    float rw = uR0 * 0.6 + uBeatFrac * (laneOut + 4.0) * 1.1;
+    lane *= 1.0 + 0.22 * (1.0 - uBeatFrac) * exp(-pow((rW - rw) / 0.9, 2.0)) * step(rW, laneOut + 0.6);
+  }
+  float inL = smoothstep(-1.1, -0.6, flw);
+  return mix(col, lane, inL);
+}
+
+// A vortex eye in this medium: the deck sinks into a darker, deeper core with
+// spiral inflow streaks (eN: 1 on the innermost lane, 0 at the centre).
+vec3 vortexEye(vec3 col, float eN, float ang, float dir, float T, float k) {
+  float e = smoothstep(0.8, 0.05, eN);
+  float sp = sin(3.0 * ang + dir * 5.0 * log(eN + 0.06) - dir * T * 0.7);
+  vec3 deep = mix(col * 0.32, vec3(0.13, 0.07, 0.05), 0.45);
+  deep *= 0.85 + 0.25 * sp * smoothstep(0.05, 0.6, eN);
+  return mix(col, deep, e * k);
 }
 
 void main() {
   vec2 p = vW;
   float T = uTime;
+  // ---- the storms bend the deck: near each storm its bands part around it and are
+  // wound into it (spiral arms of deck material drawn in); a turbulent wake trails
+  // downstream along the zonal flow. Applied to where the deck is sampled.
+  vec2 pw = p;
+  ivec2 c0 = ivec2(floor(p / uCell + 0.5) - uOrigin);
+  for (int ci9 = 0; ci9 < 9; ci9++) {
+    ivec2 gc = c0 + ivec2(ci9 % 3 - 1, ci9 / 3 - 1);
+    if (gc.x < 0 || gc.y < 0 || gc.x >= ${GRID} || gc.y >= ${GRID}) continue;
+    vec4 s = texelFetch(uStorms, ivec2(gc.x * ${TPC}, gc.y), 0);
+    if (s.z <= 0.0) continue;
+    vec4 sb = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 1, gc.y), 0);
+    vec4 se = texelFetch(uStorms, ivec2(gc.x * ${TPC} + 8, gc.y), 0);
+    vec2 d = p - s.xy;
+    float dl = length(d);
+    float cut = smoothstep(uCell * 0.5, uCell * 0.36, dl);   // compact: never reaches past the next cell
+    if (cut <= 0.0) continue;
+    float R = s.z + uGap;                                     // outer reach (semi-major + orbit gap)
+    float cr = cos(se.z), sr = sin(se.z);
+    vec2 l = vec2(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
+    float q = max(0.45, (s.z - se.x + se.y) / s.z);         // minor / major of the outer lane
+    l.y /= q;                                                 // stretch to a circle of radius R
+    float rho = length(l) / R;
+    float dir = laneDir(sb.w, sb.z - 1.0);
+    // differential winding in the margin (rigid inside, so the lanes keep their fine grain)
+    float wind = dir * 0.4 * smoothstep(1.6, 0.85, rho) * cut;
+    l = rot(wind) * l;                                       // sample from upstream: the deck turns with the outer lane
+    // the bands part around the oval (streamlines of flow past an obstacle)
+    float part = (1.0 - 0.5 / max(rho * rho, 1.0)) * cut + (1.0 - cut);
+    l.y *= q;
+    vec2 dw = vec2(cr * l.x - sr * l.y, sr * l.x + cr * l.y);
+    dw.y = mix(dw.y, dw.y * part, smoothstep(0.85, 1.25, rho));
+    pw += dw - d;
+  }
+  // wakes: disturbed cloud trailing downstream of the nearest storms
+  for (int i = 0; i < ${FLOW_STORMS}; i++) {
+    if (i >= uCount) break;
+    vec4 s = uFlow[i];
+    vec4 e = uFlowE[i];
+    float Rm = s.z * (1.0 + e.z) * 0.5 + uGap;
+    vec2 d = p - s.xy;
+    float zs = sign(zonal(s.y)) == 0.0 ? 1.0 : sign(zonal(s.y));
+    float xr = d.x * zs;
+    float a = smoothstep(0.3 * Rm, 1.2 * Rm, xr) * exp(-max(xr, 0.0) / (3.5 * Rm)) * exp(-pow(d.y / (Rm * 0.75), 2.0));
+    if (a < 0.01) continue;
+    vec2 tq = p * 0.12 + vec2(-zs * T * 0.12, 0.0) + s.xy * 0.013;
+    pw += a * Rm * 0.22 * vec2(noise(tq), noise(tq + vec2(5.2, 1.7)));
+  }
+
   float P = 9.0;
   float ph1 = fract(T / P);
   float ph2 = fract(T / P + 0.5);
   float c1 = floor(T / P), c2 = floor(T / P + 0.5);
   vec2 o1 = vec2(fract(c1 * 0.3719) * 37.0, fract(c1 * 0.1531) * 23.0);
   vec2 o2 = vec2(fract(c2 * 0.2917 + 0.5) * 41.0, fract(c2 * 0.4113 + 0.2) * 19.0);
-  vec3 a = deck(flow(p, ph1 * P) + o1, p);
-  vec3 b = deck(flow(p, ph2 * P) + o2, p);
+  vec3 a = deck(flow(pw, ph1 * P) + o1, pw);
+  vec3 b = deck(flow(pw, ph2 * P) + o2, pw);
   vec3 col = mix(b, a, 1.0 - abs(2.0 * ph1 - 1.0));
 
   float belt = smoothstep(0.25, 0.85, 0.5 + 0.5 * sin(p.y * 0.012 + fbm4(p * 0.004) * 3.0));
   col = mix(col, col * vec3(0.78, 0.92, 1.08) + vec3(0.0, 0.015, 0.04), belt * 0.4);
 
-  ivec2 c0 = ivec2(floor(p / uCell + 0.5) - uOrigin);
   for (int ci9 = 0; ci9 < 9; ci9++) {
-    int i = 0;
     gCell = c0 + ivec2(ci9 % 3 - 1, ci9 / 3 - 1);
     if (gCell.x < 0 || gCell.y < 0 || gCell.x >= ${GRID} || gCell.y >= ${GRID}) continue;
     vec4 s = texelFetch(uStorms, ivec2(gCell.x * ${TPC}, gCell.y), 0);
@@ -215,9 +344,8 @@ void main() {
     float n = sb.z;
     float laneOut = uR0 + (n - 1.0) * uSp;
     float rO = laneOut + uGap;           // launch orbit (lane radius)
-    float Rv = rO + 3.0;                 // vortex influence
     vec2 d = p - s.xy;
-    if (length(d) > s.z - laneOut + Rv * 1.5) continue;
+    if (length(d) > s.z - laneOut + rO + 4.0) continue;
     vec4 se = texelFetch(uStorms, ivec2(gCell.x * ${TPC} + 8, gCell.y), 0);
     float cr = cos(se.z), sr = sin(se.z);
     vec2 lp = vec2(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
@@ -226,106 +354,23 @@ void main() {
     // inner fringe and the eye) a smooth scaled-radial stand-in with no fold-overs
     vec2 lc = eN >= 1.0 ? locateE(lp, se.x, se.y) : vec2(atan(lp.y * se.x, lp.x * se.y), uR0 + (eN - 1.0) * se.y);
     float r = lc.y;                      // lane radius coordinate (offset from ring 0 + ringR0)
-    if (r > Rv * 1.5) continue;
+    if (r > rO + 4.0) continue;
     gMd = se.w - uR0;
     float isAct = sb.y;
     float ang = lc.x;                    // ellipse parameter
-    float mask = sb.w;
-    float outerDir = laneDir(mask, n - 1.0);
-    vec3 tint = laneTint(outerDir, n - 1.0, n, sb.x);
-    // vortex skirt outside the lanes: spiral arms dragged around by the outer lane
-    float k = r / Rv;
-    float skirt = smoothstep(1.45, 0.75, k);
-    float arms = sin(2.0 * ang - outerDir * log(r + 0.6) * 4.0 - outerDir * T * 0.5 + sb.x * 6.0);
-    col = mix(col, col * 0.55 + tint * 0.5, skirt * 0.4);
-    col *= 1.0 + skirt * 0.12 * arms;
-
-    // ---- lanes: soft bands whose edges roll up into billows
-    vec2 wq = d * 0.85 + sb.x * 13.0;
-    float tw = noise(wq + vec2(T * 0.25, 0.0)) * 0.2 + noise(wq * 2.9 - vec2(0.0, T * 0.2)) * 0.08;
-    float fl0 = (r - uR0) / uSp;
-    float flw = fl0 + tw;
-    if (flw > -1.2 && flw < n) {
-      float lo = floor(flw);
-      float B = lo + 0.5;                                   // nearest boundary (between lo and lo+1)
-      float loC = clamp(lo, 0.0, n - 1.0), hiC = clamp(lo + 1.0, 0.0, n - 1.0);
-      float dLo = lo < 0.0 ? 0.0 : laneDir(mask, loC);
-      float dHi = lo + 1.0 > n - 1.0 ? 0.0 : laneDir(mask, hiC);
-      int bi = int(clamp(lo + 1.0, 0.0, 11.0));
-      float phB = bndPhase(i, bi);
-      float rB = max(0.8, uR0 + B * uSp + gMd);           // mean radius of the boundary
-      float NB = max(3.0, floor(6.2831853 * rB / 2.5));
-      float cellA = 6.2831853 / NB;
-      float aa = ang - phB;
-      float ci = floor(aa / cellA);
-      float hh = h11(mod(ci, NB) + B * 7.7 + sb.x * 31.0);
-      float tc = aa / cellA - ci - 0.5;                     // -0.5..0.5 within the billow cell
-      float du = (tc - (hh - 0.5) * 0.3) * cellA * rB;
-      float win = smoothstep(0.5, 0.3, abs(tc));            // no rotation at cell edges: seamless
-      float dv = (flw - B) * uSp;
-      // counter-flowing neighbours roll up into big Kelvin-Helmholtz billows;
-      // co-flowing neighbours (and the eye / deck edges) only feather.
-      float shear = 0.5 * (dHi - dLo);
-      float S = abs(shear) > 0.5 ? 2.0 * sign(shear) : (hh > 0.5 ? 0.6 : -0.6);
-      if (lo < 0.0 || lo + 1.0 > n - 1.0) S *= 0.6;
-      S *= 0.25 + 1.1 * hh * hh;
-      float rc = 0.38 + 0.22 * hh;
-      float rot2 = S * win * exp(-(du * du + dv * dv) / (rc * rc));
-      float cs = cos(rot2), sn = sin(rot2);
-      vec2 qv = vec2(cs * du - sn * dv, sn * du + cs * dv);
-      float angW = ang + (qv.x - du) / rB;
-      float rW = r + (qv.y - dv);
-      // fine wisps along the edge
-      float wisp = noise(vec2(qv.x * 1.6 + hh * 9.0, qv.y * 3.0) + T * 0.15) * 0.16;
-      float edge = (lo < 0.0 || lo + 1.0 > n - 1.0) ? 1.0 : 0.0;
-      wisp *= 1.0 + edge * 1.5;
-      float ew = 0.16 + edge * 0.3;
-      float w = smoothstep(-ew, ew, qv.y + wisp);     // 0 = lower lane, 1 = upper lane
-      vec3 cLo, cHi;
-      float pulseK = uPulse * (isAct > 0.5 ? 0.5 : 0.18);
-      if (lo >= 0.0) {
-        cLo = laneCloud(laneTint(dLo, loC, n, sb.x), angW, rW, lanePhase(i, int(loC)), loC, sb.x * 3.0);
-        if (isAct > 0.5 && abs(loC - uHi) < 0.5) cLo = mix(vec3(dot(cLo, vec3(0.3, 0.55, 0.15))), cLo, 1.3) * 1.2;
-      } else {
-        cLo = vec3(0.0);                                    // the eye (filled in below)
-      }
-      if (lo + 1.0 <= n - 1.0) {
-        cHi = laneCloud(laneTint(dHi, hiC, n, sb.x), angW, rW, lanePhase(i, int(hiC)), hiC, sb.x * 3.0);
-        if (isAct > 0.5 && abs(hiC - uHi) < 0.5) cHi = mix(vec3(dot(cHi, vec3(0.3, 0.55, 0.15))), cHi, 1.3) * 1.2;
-      } else {
-        cHi = col;                                          // outside: the deck
-      }
-      // a touch of the deck's own texture keeps the lanes cloud-like; the beat pulses them
-      float deckTex = 0.75 + 0.5 * dot(col, vec3(0.33));
-      if (lo >= 0.0) cLo = mix(cLo, cLo * deckTex, 0.25) * (1.0 + pulseK);
-      if (lo + 1.0 <= n - 1.0) cHi = mix(cHi, cHi * deckTex, 0.25) * (1.0 + pulseK);
-      if (lo < 0.0) cLo = mix(cHi * 0.3, vec3(0.08, 0.05, 0.04), 0.6);
-      vec3 lane = mix(cLo, cHi, w);
-      // co-flowing neighbours: a soft feathered trough of thinner cloud between them
-      if (edge < 0.5 && abs(shear) < 0.5) lane *= 1.0 - 0.22 * exp(-pow((qv.y + wisp * 0.6) / 0.22, 2.0));
-      // kick ripple: on every beat a bright swell runs out from the eye through the lanes
-      if (isAct > 0.5) {
-        float rw = uR0 * 0.6 + uBeatFrac * (laneOut + 4.0) * 1.1;
-        lane *= 1.0 + 0.32 * (1.0 - uBeatFrac) * exp(-pow((rW - rw) / 0.9, 2.0));
-      }
-      float inL = smoothstep(-1.1, -0.6, flw);
-      col = mix(col, lane, inL);
-    }
-    // ---- launch orbit band (faint)
+    col = laneBands(col, d, ang, r, n, sb.w, sb.x, isAct, T);
+    // ---- launch orbit band: only while you circle it (jump view)
     float dO = r - rO;
-    float ob = exp(-pow(dO / (uSp * 0.35), 2.0));
+    float ob = exp(-pow(dO / (uSp * 0.35), 2.0)) * uOrbit * isAct;
     if (ob > 0.01) {
-      float ph = lanePhase(i, int(n));
+      float ph = lanePhase(0, int(n));
       float Pk = max(4.0, floor(6.2831853 * (rO + gMd) / 1.9));
       float u = fract((ang - ph) / 6.2831853) * Pk;
       float st = pfbm(vec2(u, dO / 0.42 + 40.0), Pk);
-      vec3 oc = mix(tint, vec3(0.92, 0.95, 1.0), 0.55) * (0.65 + 0.7 * st);
-      float amt = (0.03 + 0.45 * uOrbit * isAct) * ob;
-      col = mix(col, oc, amt);
+      vec3 oc = mix(col, vec3(0.92, 0.95, 1.0), 0.45) * (0.75 + 0.5 * st);
+      col = mix(col, oc, 0.45 * ob);
     }
-    // eye
-    float eye = smoothstep(0.62, 0.05, eN);
-    col = mix(col, vec3(0.08, 0.05, 0.04), eye * 0.8);
+    col = vortexEye(col, eN, ang, laneDir(sb.w, 0.0), T, isAct > 0.5 ? 0.85 : 0.55);
   }
 
   // atmospheric haze with distance from the camera
@@ -433,7 +478,9 @@ export function createClouds() {
     uniforms.uCount.value = n;
     for (let i = 0; i < n; i++) {
       const f = flow[i];
-      uniforms.uFlow.value[i].set(f.cx, f.cy, f.outerR, f.spin);
+      const L = laneState(f);
+      const dirOut = L && (L.mask >> (f.n - 1)) & 1 ? 1 : -1; // the outer lane's sense drives the swirl
+      uniforms.uFlow.value[i].set(f.cx, f.cy, f.outerR, dirOut);
       uniforms.uFlowE.value[i].set(Math.cos(f.rot || 0), Math.sin(f.rot || 0), (f.outerB || f.outerR) / f.outerR, 0);
     }
     uniforms.uHi.value = hi;

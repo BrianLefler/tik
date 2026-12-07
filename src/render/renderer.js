@@ -350,7 +350,7 @@ export class Renderer {
     this.scene.fog.near = fadeNear; this.scene.fog.far = fadeFar;
     const flow = gridStorms
       .map((s) => ({ s, d: Math.hypot(s.cx - c.fx, s.cy - c.fy) - s.outerR }))
-      .sort((a, b) => a.d - b.d).slice(0, 6).map((e) => e.s);
+      .sort((a, b) => a.d - b.d).slice(0, 8).map((e) => e.s);
     this.clouds.update({
       time: this.flowTime, pulse, beatFrac: frac, camPos: this.camera.position,
       size: Math.max(400, fadeFar * 2.6),
