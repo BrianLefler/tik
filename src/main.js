@@ -80,13 +80,6 @@ const settings = {
   offbeat: ['slow', 'flounder'].includes(params.get('offbeat')) ? params.get('offbeat')
     : ['slow', 'flounder'].includes(store.get('offbeat')) ? store.get('offbeat') : 'slow',
 };
-// dark-belt treatment (a trial: '' keeps the current look; a blue, b green-teal, c lit by storms, d lighter)
-const BELTS = ['', 'a', 'b', 'c', 'd'];
-settings.belt = BELTS.includes(params.get('belt')) ? params.get('belt') : BELTS.includes(store.get('belt')) ? store.get('belt') : '';
-const segBelt = [...document.querySelectorAll('#seg-belt [data-belt]')];
-for (const b of segBelt) {
-  b.addEventListener('pointerdown', (e) => { e.stopPropagation(); settings.belt = b.dataset.belt; store.set('belt', settings.belt); applySettings(); });
-}
 const segOff = [...document.querySelectorAll('#seg-offbeat [data-offbeat]')];
 const OFFBEAT_HINT = {
   slow: 'An off-beat move still happens, slowly (two beats, no input meanwhile). Your combo resets and the tempo holds.',
@@ -109,8 +102,6 @@ function applySettings() {
   rngWin.value = settings.window;
   showWindow();
   for (const b of segOff) b.classList.toggle('on', b.dataset.offbeat === settings.offbeat);
-  for (const b of segBelt) b.classList.toggle('on', b.dataset.belt === settings.belt);
-  renderer.clouds.uniforms.uBelt.value = BELTS.indexOf(settings.belt);
   document.getElementById('hint-offbeat').textContent = OFFBEAT_HINT[settings.offbeat];
   rngSpeed.value = settings.speed; rngPrep.value = settings.prep;
   document.getElementById('val-speed').textContent = settings.speed + '×';

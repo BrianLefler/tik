@@ -68,7 +68,6 @@ uniform float uCell;
 uniform float uHi;                     // active storm: player's lane (-1 none)
 uniform float uOrbit;                  // active storm: launch-orbit emphasis 0..1
 uniform float uSag;                    // flounder: world sags in colour
-uniform int uBelt;                     // dark-belt treatment (trial): 0 as is, 1 blue gas, 2 green-teal gas, 3 lit locally by storms, 4 lighter belts
 uniform float uR0, uSp, uGap;
 
 vec2 hash2(vec2 p) {
@@ -392,45 +391,33 @@ vec3 figure8(vec3 col, vec2 p, float n, vec4 sb, vec4 se, float T) {
   return vortexEye(c, length(dl) / uR0, tL, laneDir(sb.w, kmin), T, isAct > 0.5 ? 0.85 : 0.55);
 }
 
-// ---- dark-belt treatments (trial options). The darkness of the deck colour picks the
-// belts; their own light/dark structure is kept and re-coloured or lifted.
-vec3 beltTreat(vec3 col, vec2 p, ivec2 c0) {
+// ---- dark belts: near-black on the planet at large, but a storm lights up the deck
+// around it to a mid-value (umber shadows, violet-grey body) so its lanes have room
+// to read. The lift follows the deck's own structure (an irregular, entrained edge
+// rather than a disc) and fades back to dark away from the storm.
+vec3 beltLift(vec3 col, vec2 p, ivec2 c0) {
   float lum = dot(col, vec3(0.3, 0.55, 0.15));
   float dk = smoothstep(0.34, 0.1, lum);                    // 1 in the near-black belts
   if (dk <= 0.0) return col;
+  // distance to the nearest storms' reach, roughened by the cloud structure
+  float rough = 1.0 + 0.45 * clamp(gS, -0.8, 0.8) + 0.3 * (noise(p * 0.07) - 0.5);
+  float prox = 0.0;
+  for (int ci9 = 0; ci9 < 9; ci9++) {
+    ivec2 gc = c0 + ivec2(ci9 % 3 - 1, ci9 / 3 - 1);
+    if (gc.x < 0 || gc.y < 0 || gc.x >= ${GRID} || gc.y >= ${GRID}) continue;
+    vec4 s = texelFetch(uStorms, ivec2(gc.x * ${TPC}, gc.y), 0);
+    if (s.z <= 0.0) continue;
+    float R = s.z + uGap;
+    float x = length(p - s.xy) / R * rough;
+    prox = max(prox, exp(-pow(max(x - 0.8, 0.0) / 0.9, 1.4)));
+  }
+  if (prox <= 0.01) return col;
   // structure within the belt: its own (log-stretched) light and dark plus the deck's cloud structure
   float x = clamp(0.6 * smoothstep(-4.4, -1.3, log(max(lum, 1e-3))) + 0.55 * smoothstep(-0.9, 0.5, gS) - 0.1, 0.0, 1.0);
   x = x * x * (3.0 - 2.0 * x);
-  vec3 g = col;
-  if (uBelt == 1) {
-    // deep blue gas: navy shadows, cobalt body, steel-blue highlights
-    g = mix(vec3(0.05, 0.09, 0.22), vec3(0.19, 0.31, 0.56), smoothstep(0.0, 0.6, x));
-    g = mix(g, vec3(0.45, 0.56, 0.72), smoothstep(0.55, 1.0, x));
-  } else if (uBelt == 2) {
-    // deep viridian / sea-green, kept dark and grey so the green food still pops
-    g = mix(vec3(0.04, 0.10, 0.10), vec3(0.14, 0.27, 0.25), smoothstep(0.0, 0.6, x));
-    g = mix(g, vec3(0.36, 0.46, 0.44), smoothstep(0.55, 1.0, x));
-  } else if (uBelt == 3) {
-    // dark planet-wide, but each storm lights up the deck around it
-    float prox = 0.0;
-    for (int ci9 = 0; ci9 < 9; ci9++) {
-      ivec2 gc = c0 + ivec2(ci9 % 3 - 1, ci9 / 3 - 1);
-      if (gc.x < 0 || gc.y < 0 || gc.x >= ${GRID} || gc.y >= ${GRID}) continue;
-      vec4 s = texelFetch(uStorms, ivec2(gc.x * ${TPC}, gc.y), 0);
-      if (s.z <= 0.0) continue;
-      float R = s.z + uGap;
-      prox = max(prox, smoothstep(R * 2.8, R * 0.9, length(p - s.xy)));
-    }
-    if (prox <= 0.0) return col;
-    g = mix(vec3(0.24, 0.19, 0.22), vec3(0.58, 0.50, 0.54), smoothstep(0.0, 1.0, x)); // umber shadows, violet-grey body
-    g = mix(g, col, 0.15);
-    dk *= prox;
-  } else {
-    // lighter belts: mid-value rust / maroon / plum
-    g = mix(vec3(0.30, 0.14, 0.16), vec3(0.56, 0.30, 0.26), smoothstep(0.0, 0.7, x));
-    g = mix(g, vec3(0.66, 0.44, 0.40), smoothstep(0.6, 1.0, x));
-  }
-  return mix(col, g, dk);
+  vec3 g = mix(vec3(0.24, 0.19, 0.22), vec3(0.58, 0.50, 0.54), x);
+  g = mix(g, col, 0.15);
+  return mix(col, g, dk * prox);
 }
 
 void main() {
@@ -504,7 +491,7 @@ void main() {
 
   float belt = smoothstep(0.25, 0.85, 0.5 + 0.5 * sin(p.y * 0.012 + fbm4(p * 0.004) * 3.0));
   col = mix(col, col * vec3(0.78, 0.92, 1.08) + vec3(0.0, 0.015, 0.04), belt * 0.4);
-  if (uBelt > 0) col = beltTreat(col, p, c0);
+  col = beltLift(col, p, c0);
 
   for (int ci9 = 0; ci9 < 9; ci9++) {
     gCell = c0 + ivec2(ci9 % 3 - 1, ci9 / 3 - 1);
@@ -620,7 +607,6 @@ export function createClouds() {
     uHi: { value: -1 },
     uOrbit: { value: 0 },
     uSag: { value: 0 },
-    uBelt: { value: 0 },
     uR0: { value: CFG.ringR0 },
     uSp: { value: CFG.ringSpacing },
     uGap: { value: CFG.orbitGap },
